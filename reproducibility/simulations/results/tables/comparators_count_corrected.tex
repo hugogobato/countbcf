@@ -1,0 +1,32 @@
+\begin{tabular}{llrrrrrrrr}
+\toprule
+& & & \multicolumn{3}{c}{ATE} & \multicolumn{4}{c}{CATE} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-10}
+Design & Method & $r$ & RMSE & Cov. (\%) & Width & PEHE (Mean) & PEHE (Med.) & Cov. (\%) & Width \\
+\midrule
+Linear Poisson & CountBCF & 100 & 0.30 & 96.0 & 1.20 & 1.33 & 1.31 & 97.6 & 4.81 \\
+ & Gaussian BCF & 100 & 0.34 & 91.0 & 1.05 & 1.84 & 1.69 & 87.0 & 3.90 \\
+ & Poisson GLM & 100 & 0.29 & 94.0 & 1.06 & 0.83 & 0.82 & 93.7 & 2.53 \\
+ & NB GLM & 100 & 0.29 & 95.0 & 1.07 & 0.83 & 0.82 & 93.8 & 2.55 \\
+ & Causal forest & 100 & 0.33 & 96.0 & 1.38 & 2.39 & 2.36 & 60.8 & 2.35 \\
+\addlinespace
+Nonlinear Poisson & CountBCF & 100 & 0.33 & 94.0 & 1.25 & 1.91 & 1.73 & 96.6 & 5.38 \\
+ & Gaussian BCF & 100 & 0.42 & 87.0 & 1.21 & 3.00 & 2.65 & 84.0 & 4.99 \\
+ & Poisson GLM & 100 & 0.38 & 81.0 & 1.06 & 3.20 & 2.99 & 52.7 & 2.52 \\
+ & NB GLM & 100 & 0.42 & 96.0 & 1.57 & 3.85 & 3.41 & 75.6 & 3.62 \\
+ & Causal forest & 100 & 0.34 & 98.0 & 1.78 & 3.53 & 3.39 & 55.7 & 2.86 \\
+\addlinespace
+Linear NB & CountBCF & 100 & 0.60 & 94.0 & 2.12 & 1.97 & 1.93 & 97.3 & 7.29 \\
+ & Gaussian BCF & 100 & 0.67 & 81.0 & 1.83 & 3.40 & 3.12 & 87.5 & 6.14 \\
+ & Poisson GLM & 100 & 0.54 & 66.0 & 1.06 & 1.67 & 1.48 & 71.5 & 2.54 \\
+ & NB GLM & 100 & 0.56 & 93.0 & 2.09 & 1.56 & 1.57 & 95.2 & 4.70 \\
+ & Causal forest & 100 & 0.59 & 94.0 & 2.24 & 2.51 & 2.50 & 69.2 & 3.37 \\
+\addlinespace
+Nonlinear NB & CountBCF & 100 & 0.64 & 91.0 & 2.35 & 2.97 & 2.78 & 95.3 & 7.85 \\
+ & Gaussian BCF & 100 & 0.86 & 78.0 & 1.96 & 5.37 & 4.77 & 84.0 & 6.94 \\
+ & Poisson GLM & 100 & 0.73 & 54.0 & 1.06 & 3.66 & 3.53 & 48.3 & 2.53 \\
+ & NB GLM & 100 & 0.84 & 84.0 & 2.55 & 4.75 & 4.26 & 82.4 & 5.56 \\
+ & Causal forest & 100 & 0.69 & 97.0 & 2.72 & 3.66 & 3.49 & 65.4 & 3.98 \\
+\addlinespace
+\bottomrule
+\end{tabular}

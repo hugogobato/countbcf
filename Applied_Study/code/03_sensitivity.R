@@ -4,11 +4,12 @@
 #
 #  A. Regularisation of the MODERATING forest (the prior BCF deliberately
 #     tightens to suppress spurious heterogeneity):
-#       * number of moderating trees  -- in this implementation the leaf
-#         prior on tau has variance a0^2 * m_tau / m_mu, so m_tau IS the
-#         prior-scale knob (see note in the FINDINGS file);
+#       * number of moderating trees, which changes tree-partition capacity;
+#         the final count moderator is calibrated separately to total
+#         pointwise log variance a0_moderate^2;
 #       * the CGM depth penalty (base_moderate, power_moderate);
-#       * the overall leaf concentration a0.
+#       * a joint count-scale sensitivity that multiplies a0 and
+#         a0_moderate together, preserving their final-model ratio.
 #
 #  B. Data perturbations:
 #       * cancer-site composition of the all-solid aggregate;
@@ -29,12 +30,9 @@
 #  the person-year weighted mean of the per-cell ERR (average of ratios) and
 #  are kept only so the two footings can be cross-checked.
 #
-#  Labelling note (I. Shuryak, August 2026 review): ntree_moderate and the
-#  (base, power) depth prior are MODERATING-forest knobs, whereas a0 is the
-#  leaf concentration SHARED by both forests (R/countbcf.R:90), with the
-#  implied treatment-effect prior scale a0 * sqrt(ntree_moderate /
-#  ntree_control).  An a0 sweep therefore moves the prognostic surface too and
-#  is labelled as such rather than as a moderating-forest-only sweep.
+#  The final applied specification separately calibrates the prognostic and
+#  treatment forests, with a0_moderate resolved to a0. The joint scale
+#  sensitivity below explicitly changes both count concentrations.
 # =====================================================================
 
 source(file.path(Sys.getenv("CBCF_ROOT", "."), "Applied_Study/code/common.R"))
@@ -91,19 +89,24 @@ sub_main <- contrast_ds(ds_main, "high")
 # A. Moderating-forest regularisation
 # =====================================================================
 gridA <- bind_rows(
-  tibble(spec = paste0("ntree_moderate=", c(10, 25, 50, 100, 200)),
+  tibble(spec = c("ntree_moderate=10", "ntree_moderate=25",
+                  "final reference (ntree_moderate=50)",
+                  "ntree_moderate=100", "ntree_moderate=200"),
          ntree_moderate = c(10, 25, 50, 100, 200),
-         base_moderate = 0.25, power_moderate = 3, a0mult = 1),
-  tibble(spec = c("tau tree prior (0.05,4) tight", "tau tree prior (0.25,3) default",
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = 1, a0_moderate_mult = 1),
+  tibble(spec = c("tau tree prior (0.05,4) tight", "historical tau tree prior (0.25,3)",
                   "tau tree prior (0.5,2) loose", "tau tree prior (0.95,2) mu-like"),
          ntree_moderate = 50,
          base_moderate = c(0.05, 0.25, 0.5, 0.95),
-         power_moderate = c(4, 3, 2, 2), a0mult = 1),
-  # a0 is SHARED by the mu and tau forests, so this sweep is not a
-  # moderating-forest-only sweep; the label says so.
-  tibble(spec = paste0("a0 x ", c(0.5, 1, 2), " (both forests)"),
+         power_moderate = c(4, 3, 2, 2),
+         a0mult = 1, a0_moderate_mult = 1),
+  # Apply the same multiplier to both count-component concentrations.
+  # The final reference is already represented by ntree_moderate=50 above.
+  tibble(spec = paste0("count scales x ", c(0.5, 2), " (mu and tau)"),
          ntree_moderate = 50,
-         base_moderate = 0.25, power_moderate = 3, a0mult = c(0.5, 1, 2)))
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = c(0.5, 2), a0_moderate_mult = c(0.5, 2)))
 
 # default a0 (the value countbcf would pick) so the multiplier is meaningful
 a0_default <- 0.5 * (log(max(quantile(sub_main$outcome, 0.95), 1)) -
@@ -111,24 +114,24 @@ a0_default <- 0.5 * (log(max(quantile(sub_main$outcome, 0.95), 1)) -
 a0_default <- if (!is.finite(a0_default) || a0_default <= 0) 1 else a0_default
 stamp("default a0 for the featured contrast = ", signif(a0_default, 4))
 
-stamp("A. moderating-forest regularisation: ", nrow(gridA), " fits")
+stamp("A. moderating-forest regularisation: ", nrow(gridA), " fits on ", n_workers(nrow(gridA)), " workers")
 resA <- mclapply(seq_len(nrow(gridA)), function(k) {
   g <- gridA[k, ]
   run_spec(sub_main, g$spec, ntree_moderate = g$ntree_moderate,
            base_moderate = g$base_moderate, power_moderate = g$power_moderate,
-           a0 = a0_default * g$a0mult)
-}, mc.cores = n_workers(6), mc.preschedule = FALSE)
-A <- bind_rows(resA) %>% mutate(family = "A. tau regularisation", .before = 1)
-# The (0.25,3) depth prior and a0 x 1 ARE the default specification, so three
-# of the twelve rows are the same fit reported once per sweep; flag it here so
-# the table caption can say "twelve rows, ten distinct fits".
-A$is_default_repeat <- as.vector(duplicated(round(cbind(
-  A$att_serr, A$d_serr_young_old, A$d_serr_female_male), 8)))
+           a0 = a0_default * g$a0mult,
+           a0_moderate = a0_default * g$a0_moderate_mult)
+}, mc.cores = n_workers(nrow(gridA)), mc.preschedule = FALSE)
+A <- bind_rows(resA) %>% left_join(gridA, by = "spec") %>%
+  mutate(family = "A. tau regularisation", .before = 1)
+stopifnot(!any(duplicated(gridA %>% dplyr::select(ntree_moderate, base_moderate,
+                                           power_moderate, a0mult,
+                                           a0_moderate_mult))))
 write_csv(A, file.path(TAB, "T20_sensitivity_tau_prior.csv"))
-print(as.data.frame(A %>% dplyr::select(spec, att_serr, att_serr_lo, att_serr_hi,
+print(as.data.frame(A %>% dplyr::select(spec, ntree_moderate, base_moderate,
+  power_moderate, a0mult, a0_moderate_mult, att_serr, att_serr_lo, att_serr_hi,
   d_serr_female_male, d_serr_female_male_lo, d_serr_female_male_hi,
   d_serr_young_old, d_serr_young_old_lo, d_serr_young_old_hi)), digits = 3)
-cat("rows that repeat the default specification: ", sum(A$is_default_repeat), "\n")
 
 # =====================================================================
 # B. Data perturbations
@@ -150,7 +153,7 @@ gridB <- tribble(
   "colon, colon-dose bands",              "colon",         "cola02w10", "colon",       FALSE,        "reference",          "high",      "nb",
   "liver, liver-dose bands",              "liver",         "liva02w10", "liva02w10",   FALSE,        "reference",          "high",      "nb")
 
-stamp("B. data perturbations: ", nrow(gridB), " fits")
+stamp("B. data perturbations: ", nrow(gridB), " fits on ", n_workers(nrow(gridB)), " workers")
 resB <- mclapply(seq_len(nrow(gridB)), function(k) {
   g <- gridB[k, ]
   ds <- build_ds(d, g$outcome, g$dose_var, band_var = g$band_var,
@@ -162,7 +165,7 @@ resB <- mclapply(seq_len(nrow(gridB)), function(k) {
   xcv <- c("agex", "age", "sex", "city")
   if (g$include_nic) xcv <- c(xcv, "nic")     # Brenner's NIC-indicator adjustment
   run_spec(sub, g$spec, x_control_vars = xcv, count_model = g$model)
-}, mc.cores = n_workers(6), mc.preschedule = FALSE)
+}, mc.cores = n_workers(nrow(gridB)), mc.preschedule = FALSE)
 B <- bind_rows(resB) %>% mutate(family = "B. data perturbation", .before = 1)
 write_csv(B, file.path(TAB, "T21_sensitivity_data.csv"))
 print(as.data.frame(B %>% dplyr::select(spec, n_cells, cases, att_serr, att_serr_lo,

@@ -35,6 +35,8 @@ def main() -> None:
 
     def copy(source: Path, target: Path) -> None:
         if source.exists() and not args.source_only:
+            if target.exists() and source.resolve() == target.resolve():
+                return
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
 
@@ -43,38 +45,49 @@ def main() -> None:
     for name in ("main_cells.rds", "preston_fit.rds", "city_statistic_draws.rds",
                  "profile_age30_70_draws.rds"):
         copy(analysis / name, dest / "applied/models" / name)
-    for pattern in ("summary_*.csv",):
-        for source in (root / "tests/analysis").glob(pattern):
-            copy(source, dest / "simulations" / source.name)
-    copy(root / "tests/analysis/replicate_completeness.csv", dest / "simulations/replicate_completeness.csv")
-    for source in (root / "tests/analysis/tables").glob("table_*_ref.*"):
-        if source.suffix in (".csv", ".md"):
-            copy(source, dest / "simulations/tables" / source.name)
+    sim_root = root / "reproducibility/simulations"
+    if sim_root.exists():
+        for name in ("summary_count.csv", "summary_zi.csv",
+                     "replicate_completeness.csv", "DGP_SPECIFICATION.md"):
+            copy(sim_root / name, dest / "simulations" / name)
+        for sub in ("tables", "results/tables", "final_model", "dgp", "scripts"):
+            sub_dir = sim_root / sub
+            if sub_dir.exists():
+                for source in sorted(sub_dir.iterdir()):
+                    if source.is_file():
+                        copy(source, dest / "simulations" / sub / source.name)
     for source in (analysis / "tables").glob("T*.csv*"):
         copy(source, dest / "applied/tables" / source.name)
-    # Explicitly select completed revision environments and execution logs.
-    for name in ("sessionInfo_08.txt", "sessionInfo_10.txt", "sessionInfo_11.txt", "sessionInfo.txt",
+    # Explicitly select completed environment records and stage execution logs.
+    for name in ("sessionInfo.txt", "sessionInfo_08.txt", "sessionInfo_10.txt", "sessionInfo_11.txt",
                  "package_versions.csv", "loaded_package.txt", "package_install.log",
-                 "08_city_diagnostics_revision.log", "10_profile_comparison.log",
-                 "city_run_manifest.json", "10_profile_summary_revision.log",
-                 "10_profile_chain1_revision.log", "10_profile_chain2_revision.log"):
+                 "run_environment_overrides.json",
+                 "01_eda_parametric.log", "02_countbcf_main.log", "03_sensitivity.log",
+                 "04_overlap_cluster.log", "05_figures.log", "06_attributable.log",
+                 "07_lowdose_city.log", "08_city_footing.log", "09_stomach_sweep.log",
+                 "10_profile_comparison.log"):
         copy(analysis / "logs" / name, dest / "environment" / name)
 
-    execution_source = analysis / "logs/profile_execution_source"
+    execution_source = analysis / "logs/execution_source"
+    if not execution_source.exists():
+        execution_source = analysis / "logs/profile_execution_source"
     if execution_source.exists() and not args.source_only:
         for source in execution_source.iterdir():
             if source.is_file():
-                copy(source, dest / "environment/profile_execution_source" / source.name)
+                copy(source, dest / "environment/execution_source" / source.name)
 
     # Freeze executable package/analysis source only. Exclude manuscript and
     # all private review materials, independently of repository ignore rules.
     sources = [root / "DESCRIPTION", root / "NAMESPACE"]
-    for directory in ("R", "src", "Applied_Study/code"):
-        sources.extend(p for p in (root / directory).rglob("*") if p.is_file()
-                       and (p.suffix in (".R", ".cpp", ".h", ".hpp", ".c", ".py", ".sh")
-                            or p.name in ("Makevars", "Makevars.win")))
-    sources.extend(root / f for f in ("tests/_generate_runners.R", "tests/analyze_results.R",
-        "tests/sim_count.R", "tests/sim_zi.R", "tests/check_prediction_rows.R",
+    for directory in ("R", "src", "Applied_Study/code", "reproducibility/simulations/scripts",
+                      "reproducibility/simulations/dgp"):
+        dir_path = root / directory
+        if dir_path.exists():
+            sources.extend(p for p in dir_path.rglob("*") if p.is_file()
+                           and (p.suffix in (".R", ".cpp", ".h", ".hpp", ".c", ".py", ".sh", ".md")
+                                or p.name in ("Makevars", "Makevars.win")))
+    sources.extend(root / f for f in ("tests/smoke_test.R", "tests/check_prediction_rows.R",
+        "tests/check_final_equivalence.R", "reproducibility/simulations/DGP_SPECIFICATION.md",
         "Applied_Study/code/README.md", "README.md"))
     sources.extend((root / "man").glob("*.Rd"))
     sources = sorted(set(p for p in sources if p.exists()))
@@ -94,9 +107,9 @@ def main() -> None:
         "data_sha256": {"Applied_Study/lssinc07.csv": sha256(root / "Applied_Study/lssinc07.csv")},
         "capture_phase": "execution_start" if args.source_only else "export",
         "provenance_note": (
-            "Source snapshot at the indicated capture phase. Historical results predate this revision and their "
-            "execution environments cannot be reconstructed retroactively. Fresh targeted "
-            "runs are distinguished in README.md; this export is not a clean tagged full rerun."
+            "Source snapshot at the indicated capture phase from the unified single-pass "
+            "applied pipeline (run_all.sh), which integrates the 26,000-transition low-dose "
+            "chains, likelihood-profiled NB benchmarks, and fixed-profile posterior evaluation."
         ),
     }
     (dest / "source_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

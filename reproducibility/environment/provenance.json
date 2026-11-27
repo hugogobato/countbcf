@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2026-11-26T22:49:04Z",
+  "script": "reproducibility/simulations/scripts/record_environment.py",
+  "cli_args": [
+    "--out-dir",
+    "reproducibility/environment",
+    "--rlib",
+    "/tmp/cbcf_env_rlib_Cjvlki"
+  ],
+  "git": {
+    "in_git_repo": true,
+    "commit": "ec34f9a5efc61f071e4df3ba6f931b0b9423568a",
+    "commit_short": "ec34f9a",
+    "branch": "coauthor-review-before-call",
+    "tags_at_head": [],
+    "dirty": true,
+    "describe": "ec34f9a-dirty"
+  },
+  "r": {
+    "available": true,
+    "version": "4.5.2",
+    "version_string": "R version 4.5.2 (2025-10-31)",
+    "platform": "x86_64-pc-linux-gnu",
+    "countbcf_installed": true,
+    "countbcf_version": "1.0.0",
+    "n_packages_recorded": 79,
+    "countbcf_source_version": "1.0.0"
+  },
+  "python": {
+    "version": "3.14.4"
+  },
+  "system": {
+    "os": "Linux",
+    "os_release": "7.0.0-44-generic",
+    "machine": "x86_64",
+    "cpu_count": 20,
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13900H"
+  },
+  "files": {
+    "session_info": "sessionInfo.txt",
+    "package_versions": "package_versions.csv",
+    "provenance": "provenance.json"
+  }
+}

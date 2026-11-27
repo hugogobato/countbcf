@@ -129,7 +129,7 @@ double gig_norm(double lambda, double chi, double psi) {
     LOGNORMCONSTANT = 0.5*lambda*log(psi/chi) - M_LN2;
     if (alambda < 50.) {
       /* threshold value 50 is selected by experiments */
-      LOGNORMCONSTANT -= log(R::bessel_k(beta, alambda, 2)); // -beta;
+      LOGNORMCONSTANT -= log(R::bessel_k(beta, alambda, 2)) - beta;
     }
     else {
       LOGNORMCONSTANT -= _unur_bessel_k_nuasympt(beta, alambda, TRUE, FALSE);

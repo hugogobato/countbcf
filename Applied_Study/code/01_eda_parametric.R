@@ -13,6 +13,7 @@
 # =====================================================================
 
 source(file.path(Sys.getenv("CBCF_ROOT", "."), "Applied_Study/code/common.R"))
+source(file.path(ROOT, "Applied_Study/code/fit_nb_profile.R"))
 set.seed(SEED)
 
 d <- read_lss()
@@ -132,17 +133,16 @@ F_BASE <- outcome ~ band + sex_f * (ns(log(age), 4) + ns(agex, 3)) + city_f
 ic2 <- ic %>% mutate(outcome = solid, sex_f = factor(sex, 1:2, c("Male", "Female")),
                      city_f = factor(city, 1:2, c("Hiroshima", "Nagasaki")))
 mp <- glm(F_BASE, poisson("log"), ic2, offset = log(pyr))
-mnb <- glm.nb(update(F_BASE, . ~ . + offset(log(pyr))), ic2)
+mnb <- fit_nb_profile(update(F_BASE, . ~ . + offset(log(pyr))), ic2)
 disp <- tibble(
   quantity = c("n cells", "cases", "person-years", "% zero cells",
                "Poisson Pearson X2 / df", "Poisson deviance / df",
                "NB theta (size)", "NB implied var/mean at mean fitted rate",
-               "AIC Poisson", "AIC NB", "LRT NB vs Poisson (p)"),
+               "AIC Poisson", "AIC NB"),
   value = c(nrow(ic2), sum(ic2$outcome), sum(ic2$pyr), mean(ic2$outcome == 0),
             sum(residuals(mp, "pearson")^2) / mp$df.residual,
             mp$deviance / mp$df.residual, mnb$theta,
-            1 + mean(fitted(mnb)) / mnb$theta, AIC(mp), AIC(mnb),
-            pchisq(2 * (logLik(mnb) - logLik(mp)), df = 1, lower.tail = FALSE) / 2))
+            1 + mean(fitted(mnb)) / mnb$theta, AIC(mp), AIC(mnb)))
 write_csv(disp, file.path(TAB, "T05_dispersion_diagnostics.csv"))
 print(as.data.frame(disp), digits = 5)
 
@@ -174,30 +174,25 @@ print(as.data.frame(bal), digits = 4)
 # =====================================================================
 stamp("(d) parametric GLM ATE")
 
-F_MIN <- outcome ~ band
 F_ADJ <- outcome ~ band + sex_f * (ns(log(age), 4) + ns(agex, 3)) + city_f
 F_INT <- outcome ~ band * sex_f + band:ns(agex, 3) + band:ns(log(age), 3) +
                    sex_f * (ns(log(age), 4) + ns(agex, 3)) + city_f
 
-marginal_effect <- function(model, dat, treated, nsim = 4000, scale = 1e4) {
-  b <- coef(model); V <- vcov(model)
-  b <- b[!is.na(b)]
-  keep <- intersect(names(b), rownames(V))       # drop aliased terms
-  b <- b[keep]; V <- V[keep, keep, drop = FALSE]
-  tt <- delete.response(terms(model))
-  d0 <- dat; d0$band <- factor("reference", levels = levels(dat$band))
-  d1 <- dat; d1$band <- factor(treated, levels = levels(dat$band))
-  X0 <- model.matrix(tt, d0)[, names(b), drop = FALSE]
-  X1 <- model.matrix(tt, d1)[, names(b), drop = FALSE]
-  w  <- dat$pyr / sum(dat$pyr)
-  B  <- MASS::mvrnorm(nsim, b, V)
-  r0 <- exp(X0 %*% t(B)); r1 <- exp(X1 %*% t(B))      # n x nsim
-  ear_d <- as.numeric(t(r1 - r0) %*% w) * scale
-  rr_d  <- as.numeric((t(r1) %*% w) / (t(r0) %*% w))
-  tibble(treated = treated,
-         base_rate_1e4 = weighted.mean(exp(X0 %*% b), dat$pyr) * scale,
-         ear = mean(ear_d), ear_lo = quantile(ear_d, .025), ear_hi = quantile(ear_d, .975),
-         rr = mean(rr_d), rr_lo = quantile(rr_d, .025), rr_hi = quantile(rr_d, .975))
+marginal_effect <- function(model,dat,treated,seed,nsim=4000L) {
+ b<-coef(model);b<-b[!is.na(b)];V<-vcov(model,dispersion=1)[names(b),names(b),drop=FALSE]
+ stopifnot(all(is.finite(V)))
+ tt<-delete.response(terms(model));d0<-d1<-dat
+ d0$band<-factor('reference',levels=levels(dat$band));d1$band<-factor(treated,levels=levels(dat$band))
+ X0<-model.matrix(tt,d0)[,names(b),drop=FALSE];X1<-model.matrix(tt,d1)[,names(b),drop=FALSE]
+ w<-dat$pyr/sum(dat$pyr);set.seed(seed);B<-MASS::mvrnorm(nsim,b,V)
+ ear_d<-rr_d<-numeric(nsim)
+ for(first in seq.int(1L,nsim,by=100L)) {
+  j<-seq.int(first,min(first+99L,nsim));r0<-exp(X0%*%t(B[j,,drop=FALSE]));r1<-exp(X1%*%t(B[j,,drop=FALSE]))
+  ear_d[j]<-as.numeric(t(r1-r0)%*%w)*1e4
+  rr_d[j]<-as.numeric((t(r1)%*%w)/(t(r0)%*%w))
+ }
+ tibble(treated=treated,base_rate_1e4=weighted.mean(exp(X0%*%b),dat$pyr)*1e4,
+  ear=mean(ear_d),ear_lo=quantile(ear_d,.025),ear_hi=quantile(ear_d,.975),rr=mean(rr_d),rr_lo=quantile(rr_d,.025),rr_hi=quantile(rr_d,.975))
 }
 
 param_all <- list()
@@ -207,15 +202,13 @@ for (ep in c("solid", "stomach")) {
                       city_f = factor(city, 1:2, c("Hiroshima", "Nagasaki")),
                       band = droplevels(factor(as.character(band), levels = BANDS)))
   models <- list(
-    `Poisson (minimal)`  = glm(F_MIN, poisson("log"), dd, offset = log(pyr)),
-    `Poisson (adjusted)` = glm(F_ADJ, poisson("log"), dd, offset = log(pyr)),
-    `NB (minimal)`       = glm.nb(update(F_MIN, . ~ . + offset(log(pyr))), dd),
-    `NB (adjusted)`      = glm.nb(update(F_ADJ, . ~ . + offset(log(pyr))), dd),
-    `NB (dose x modifiers)` = glm.nb(update(F_INT, . ~ . + offset(log(pyr))), dd))
+    `Poisson (adjusted)` = glm(F_ADJ, poisson("log"), dd, offset = log(pyr), control=glm.control(maxit=100,epsilon=1e-10)),
+    `NB (adjusted)`      = fit_nb_profile(update(F_ADJ, . ~ . + offset(log(pyr))), dd),
+    `NB (dose x modifiers)` = fit_nb_profile(update(F_INT, . ~ . + offset(log(pyr))), dd))
   for (nm in names(models)) {
     m <- models[[nm]]
     param_all[[paste(ep, nm)]] <- bind_rows(lapply(
-      c("low", "medium", "high"), function(lv) marginal_effect(m, dd, lv))) %>%
+      c("low", "medium", "high"), function(lv) marginal_effect(m, dd, lv, seed=SEED+7000L+100L*match(ep,c("solid","stomach"))+as.integer(nm=="NB (dose x modifiers)")))) %>%
       mutate(endpoint = ep, model = nm, aic = AIC(m),
              overdisp = if (inherits(m, "negbin")) NA_real_ else
                sum(residuals(m, "pearson")^2) / m$df.residual, .before = 1)

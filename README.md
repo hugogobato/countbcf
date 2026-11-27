@@ -2,131 +2,89 @@
 
 **Bayesian Causal Forests for Count and Zero-Inflated Count Outcomes.**
 
-This repository contains two things:
+This repository contains:
 
-1. **The `countbcf` R / C++ package** — a self-contained R package that
-   implements Bayesian Causal Forests for count and zero-inflated count
-   outcomes. Part I below documents installation, the model, usage, and
-   the package internals.
-2. **The replication code for the accompanying paper** — the full
-   simulation pipeline, runners, analysis scripts, and outputs behind
-   the working paper:
+1. **The `countbcf` R / C++ package** (`R/`, `src/`, `man/`, `DESCRIPTION`, `NAMESPACE`) — an installable R package implementing Bayesian Causal Forests for Poisson, Negative Binomial (NB), Zero-Inflated Poisson (ZIP), and Zero-Inflated Negative Binomial (ZINB) outcomes, along with the Gaussian BCF comparator (`bcf_binary`).
+2. **Paper reproduction code and compact reference tables** (`reproducibility/` and `Applied_Study/`) — clean, self-contained scripts, environment provenance records, and compact summary tables to reproduce both the synthetic Monte Carlo study and the Life Span Study (LSS) applied analysis in:
 
-   > Souto, H. G., Wang, E., Brenner, A. V. & Shuryak, I. (2026). *CountBCF: Bayesian Causal Forests for Count
-   > and Zero-Inflated Count Outcomes.*
+   > Souto, H. G., Wang, E., Brenner, A. V., & Shuryak, I. (2026). *CountBCF: Bayesian Causal Forests for Count and Zero-Inflated Count Outcomes.*
 
-   Part II below documents the layout, the experimental design, and
-   how to re-run the simulation studies end-to-end. Final applied artifacts and
-   simulation summaries are in [reproducibility/](reproducibility/README.md).
-   See the [applied-analysis instructions](Applied_Study/code/README.md) for
-   sequential execution with a memory limit and the distinction between
-   historical results and targeted revision reruns.
-
-The package extends the Bayesian Causal Forest (BCF) of
-Hahn, Murray and Carvalho (2020) to count and zero-inflated count
-likelihoods. The MCMC backend, the GIG leaf prior, and the
-zero-inflation bookkeeping are reused (and re-cast inside the
-`(mu, tau)` BCF decomposition) from the upstream **`countbart`**
-package of **Nathan B. Wikle and Corwin M. Zigler**
-(<https://github.com/nbwikle/estimating-interference>), which in turn
-builds on the log-linear BART model of Murray (2021). All credit for
-that backend belongs to those authors; this package adds a causal
-decomposition on top of it.
+`countbcf` extends the Bayesian Causal Forest (BCF) of Hahn, Murray, and Carvalho (2020) to count and zero-inflated count likelihoods by applying the $(\mu, \tau)$ causal decomposition on top of the log-linear BART backbone of Murray (2021) and the upstream `countbart` C++ sampler of Nathan B. Wikle and Corwin M. Zigler (<https://github.com/nbwikle/estimating-interference>).
 
 ---
-
-# Part I — the `countbcf` R package
 
 ## Installation
 
-The package contains a sizeable C++ backend (Rcpp + RcppArmadillo,
-OpenMP, Cereal). The most reliable way to install it on Google Colab
-or any clean R session is via `devtools::install_github`:
+### System requirements
+
+- **R** `>= 3.5.0` with a C++14-compatible compiler (`g++` / `clang++` on Linux/macOS; Rtools 4.3+ on Windows).
+- Required R package dependencies (installed automatically): `Rcpp`, `RcppArmadillo`, `Rcereal`, `GIGrvg`, `fastDummies`, `methods`.
+
+### Install from GitHub
+
+For **exact reproduction of the paper** (pinned to the release tag matching `DESCRIPTION` version `1.0.0`, rather than an unpinned `HEAD`):
 
 ```r
 install.packages("remotes")
-if (!require("devtools")) {
-  install.packages("devtools")
-}
-devtools::install_github("hugogobato/ZI_BCF")
+remotes::install_github("hugogobato/ZI_BCF@v1.0.0")
 library(countbcf)
 ```
 
-The build pulls in `Rcpp`, `RcppArmadillo`, `Rcereal`, `GIGrvg`,
-`fastDummies`, and `methods` automatically.
-
-On Linux/macOS no extra setup is required. On Windows users need
-Rtools matching their R version (`Rtools43` or newer is recommended).
-
-### Google Colab quick start
+For general users who want the latest development version on the default branch:
 
 ```r
-install.packages("remotes")
-if (!require("devtools")) {
-  install.packages("devtools")
-}
-devtools::install_github("hugogobato/ZI_BCF")
-library(countbcf)
+remotes::install_github("hugogobato/ZI_BCF")
+```
+
+### Install from a checked-out tagged commit
+
+```bash
+git clone https://github.com/hugogobato/ZI_BCF.git
+cd ZI_BCF
+git checkout v1.0.0
+R CMD INSTALL .
+```
+
+### Verify installation
+
+```bash
+Rscript tests/smoke_test.R
+Rscript tests/check_prediction_rows.R
 ```
 
 ---
 
-## Model
+## Model overview
 
-For a count outcome `Y_i`, binary treatment `Z_i ∈ {0, 1}`, and
-covariates `X_i` with an optional propensity score estimate
-`pi_hat_i = E[Z | X_i]`, `countbcf` fits
+For a count outcome $Y_i$, binary treatment $Z_i \in \{0, 1\}$, covariates $X_i$, optional exposure `offset`, and optional propensity score estimate $\hat{\pi}_i = \widehat{P}(Z_i = 1 \mid X_i)$:
 
-**Non-zero-inflated count models** (`"poisson"`, `"nb"`):
+**Count models (`"poisson"`, `"nb"`):**
 
-```
-log E[Y_i | X_i, Z_i] = mu_f(X_i, pi_hat_i) + Z_i * tau_f(X_i)
-```
+$$\log \mathbb{E}[Y_i \mid X_i, Z_i] = \log(\text{offset}_i) + \mu_f(X_i, \hat{\pi}_i) + Z_i \, \tau_f(X_i)$$
 
-**Zero-inflated count models** (`"zipoisson"`, `"zinb"`): adds two
-log-odds components for the structural-zero indicator `S_i`:
+**Zero-inflated count models (`"zipoisson"`, `"zinb"`):**
 
-```
-log lambda(X_i, Z_i)  =  mu_f (X_i, pi_hat_i) + Z_i * tau_f (X_i)
-zi_logit(X_i, Z_i)    = (mu_f0(X_i, pi_hat_i) + Z_i * tau_f0(X_i))
-                       - (mu_f1(X_i, pi_hat_i) + Z_i * tau_f1(X_i))
-P(S_i = 1 | X_i, Z_i) =  sigmoid(zi_logit(X_i, Z_i))
-Y_i | S_i = 1         =  0
-Y_i | S_i = 0         ~  Poisson(lambda(X_i, Z_i))    [or NegBin(lambda, kappa)]
-```
+$$\log \lambda(X_i, Z_i) = \log(\text{offset}_i) + \mu_f(X_i, \hat{\pi}_i) + Z_i \, \tau_f(X_i)$$
+$$\operatorname{logit} P(S_i = 1 \mid X_i, Z_i) = \bigl(\mu_{f0}(X_i, \hat{\pi}_i) + Z_i \, \tau_{f0}(X_i)\bigr) - \bigl(\mu_{f1}(X_i, \hat{\pi}_i) + Z_i \, \tau_{f1}(X_i)\bigr)$$
 
-| Function group  | Prognostic forest          | Moderating forest           |
-|-----------------|----------------------------|-----------------------------|
-| Count (`f`)     | `mu_f(X, pi_hat)`          | `tau_f(X) * Z`              |
-| Structural-zero (`f0`) | `mu_f0(X, pi_hat)`  | `tau_f0(X) * Z`             |
-| Not structural-zero (`f1`) | `mu_f1(X, pi_hat)` | `tau_f1(X) * Z`            |
-
-Totals: **2 forests** for non-ZI models (Poisson, NB) and **6 forests**
-for ZI models (ZIP, ZINB). Each prognostic (mu) forest is a "vanilla"
-BART; each moderating (tau) forest is entered linearly in `Z`. The leaf
-prior is the generalized inverse Gaussian mixture of Murray (2021),
-with smaller concentration on the tau forests (`a0/2`, `z_conc/2` by
-default) to regularize heterogeneous treatment effects more strongly
-than the prognostic component.
+where $S_i = 1$ denotes a structural zero and $Y_i \mid (S_i = 0) \sim \text{Poisson}(\lambda)$ or $\text{NegBin}(\lambda, \kappa)$. Count prognostic leaves (`ntree_control = 250`) and count moderating leaves (`ntree_moderate = 50`, `base_moderate = 0.95`, `power_moderate = 3`) are calibrated separately to their own tree counts (`a0_moderate = NULL` resolves to `a0`; pass `a0_moderate = NA` to use the legacy shared concentration).
 
 ---
 
-## Quick usage
-
-A minimal end-to-end example with a Zero-Inflated Poisson likelihood:
+## Quick start
 
 ```r
 library(countbcf)
 
 set.seed(1)
-n  <- 1000
+n  <- 500
 p  <- 5
 X  <- matrix(rnorm(n * p), n, p)
 pi <- plogis(0.5 * X[, 1] - 0.4 * X[, 2])
 Z  <- rbinom(n, 1, pi)
 
 log_lambda <- 1 + 0.5 * X[, 1] - 0.3 * X[, 2] + Z * (0.30 + 0.20 * X[, 1])
-p_zi       <- plogis(-1 + 0.5 * X[, 2]    + Z * (-0.30 + 0.10 * X[, 3]))
+p_zi       <- plogis(-1 + 0.5 * X[, 2] + Z * (-0.30 + 0.10 * X[, 3]))
 Y          <- ifelse(rbinom(n, 1, p_zi) == 1, 0L, rpois(n, exp(log_lambda)))
 
 fit <- countbcf(
@@ -141,271 +99,151 @@ fit <- countbcf(
   nsim        = 500,
   count_model = "zipoisson"
 )
+
+# Posterior draws of response-scale CATE and ATE
+sigmoid <- function(u) 1 / (1 + exp(-u))
+zi_0 <- fit$mu_f0_post - fit$mu_f1_post
+zi_1 <- (fit$mu_f0_post + fit$tau_f0_post) - (fit$mu_f1_post + fit$tau_f1_post)
+mu0  <- (1 - sigmoid(zi_0)) * exp(fit$mu_f_post)
+mu1  <- (1 - sigmoid(zi_1)) * exp(fit$mu_f_post + fit$tau_f_post)
+
+cate_post <- mu1 - mu0
+ate_post  <- rowMeans(cate_post)
+c(ate_mean = mean(ate_post), quantile(ate_post, c(0.025, 0.975)))
 ```
 
-### Recovering CATE and ATE
-
-`countbcf` returns the per-iteration raw forest coefficients in the
-original input order. Combine them to recover potential outcomes and
-treatment effects on the response scale:
-
-```r
-sigmoid <- function(z) 1 / (1 + exp(-z))
-
-log_lambda_0 <- fit$mu_f_post
-log_lambda_1 <- fit$mu_f_post + fit$tau_f_post
-zi_logit_0   <- fit$mu_f0_post                   - fit$mu_f1_post
-zi_logit_1   <- (fit$mu_f0_post + fit$tau_f0_post) -
-                (fit$mu_f1_post + fit$tau_f1_post)
-
-mu0          <- (1 - sigmoid(zi_logit_0)) * exp(log_lambda_0)   # nsim x n
-mu1          <- (1 - sigmoid(zi_logit_1)) * exp(log_lambda_1)
-cate_post    <- mu1 - mu0
-ate_per_iter <- rowMeans(cate_post)
-
-cate_hat <- colMeans(cate_post)                  # length n
-ate_hat  <- mean(ate_per_iter)                   # posterior mean
-ate_ci   <- quantile(ate_per_iter, c(0.025, 0.975))
-```
-
-For non-ZI models, only `mu_f_post` and `tau_f_post` are returned and
-the CATE simplifies to
-`exp(mu_f_post + tau_f_post) - exp(mu_f_post)`.
+For non-ZI models (`"poisson"`, `"nb"`), the counterfactual means simplify to `exp(fit$mu_f_post)` and `exp(fit$mu_f_post + fit$tau_f_post)`. See `example/` for standalone comparison scripts against Gaussian BCF.
 
 ---
 
-## Function signature
+## Repository structure
 
-```r
-countbcf(
-  y, z, x_control,
-  x_moderate = x_control, x_zero = x_control, x_pos = x_control,
-  pihat = rep(0.5, length(y)),
-  offset = NULL,
-  nburn, nsim, nthin = 1, update_interval = 100,
-  ntree_control  = 250, ntree_moderate  = 50,
-  nztree_control = 100, nztree_moderate = 50,
-  a0 = NA,
-  z_conc = 3.5 / sqrt(2),
-  base_control  = 0.95, power_control  = 2,
-  base_moderate = 0.25, power_moderate = 3,
-  kappa_a = 5, kappa_b = 3, kappa_prop_sd = 0.21,
-  count_model   = "poisson",     # "poisson" | "nb" | "zipoisson" | "zinb"
-  include_pihat = "control",     # "control" | "moderate" | "both" | "none"
-  randeff_design = matrix(1),
-  randeff_variance_component_design = matrix(1),
-  randeff_scales = 1, randeff_df = 3,
-  return_trees = FALSE,
-  debug = FALSE,
-  x_control_predict = NULL, x_moderate_predict = x_control_predict,
-  pihat_predict = NULL
-)
+```text
+countbcf/
+├── DESCRIPTION, NAMESPACE       # R package metadata and exports (Version 1.0.0)
+├── R/                           # R interface (countbcf, count_bart, bcf_binary, helpers)
+├── src/                         # C++ MCMC backend (Rcpp, RcppArmadillo, GIG, Cereal)
+├── man/                         # Package documentation (.Rd)
+├── tests/                       # Package smoke and prediction-row regression tests
+│   ├── smoke_test.R
+│   └── check_prediction_rows.R
+├── example/                     # Minimal standalone usage scripts
+├── reproducibility/
+│   ├── README.md                # Full reproduction guide, policy, and software requirements
+│   ├── environment/             # Plain-text R sessionInfo, package versions, Git provenance
+│   └── simulations/             # Synthetic Monte Carlo benchmark (8 DGPs, 5 methods/study)
+│       ├── DGP_SPECIFICATION.md
+│       ├── dgp/                 # Shared corrected DGP definitions & calibration table
+│       ├── scripts/             # DGP verifier, runner, provenance recorder, aggregator, plots
+│       └── results/tables/      # Precomputed 100-rep reference & ablation summary tables
+└── Applied_Study/
+    ├── lssinc07.csv             # Public RERF Life Span Study incidence table (1958–1998)
+    ├── code/                    # End-to-end applied LSS analysis pipeline & README
+    └── analysis/tables/         # Compact applied summary CSV tables (T*.csv)
 ```
-
-### Returned object (`countbcf_fit`)
-
-| Element                                       | Shape          | Meaning                                                                                |
-|-----------------------------------------------|----------------|----------------------------------------------------------------------------------------|
-| `yhat_log`, `yhat`                            | `n × nsim`     | posterior of `log E[Y_i | X_i, Z_i = z_i^obs]` and its exponential                     |
-| `order_vec`                                   | `length n`     | permutation used to sort `y` (zeros first); rows of `yhat*` follow this order          |
-| `mu_f_post`, `tau_f_post`                     | `nsim × n`     | per-iter prognostic and moderating coefficients of the count component (original order)|
-| `mu_f0_post`, `tau_f0_post`, `mu_f1_post`, `tau_f1_post` | `nsim × n` | per-iter coefficients of the ZI log-odds components (ZI models only)            |
-| `mu_f_log`, `tau_f_log`, `mu_f0_log`, …       | `n × nsim`     | sorted-order in-sample fits (kept for backwards-compatibility with `countbart`)        |
-| `kappa`, `kappa_acpt`                         | `length nsim`  | NB dispersion posterior and M-H acceptance rate (NB / ZINB only)                       |
-| `control_fit$tree_samples`, …                 | object         | serialized `tree_samples` per forest (when `return_trees = TRUE`)                      |
-| `random_effects`, `random_effects_sd`         | varies         | auxiliary output; these effects do not enter the count likelihood |
-| `mu_f_predict`, `tau_f_predict` | `nsim × n_predict` | optional count-component coefficients at supplied prediction rows, without saving trees |
-| `sigma`                                       | `length nsim`  | placeholder; unused in count models                                                    |
 
 ---
 
-## Algorithm notes
+## Reproducibility policy
 
-The MCMC scheme follows `countbart` exactly; only the *forest update*
-step is replaced to implement the BCF `(mu, tau)` decomposition. Within
-the `bd → drmu → fit` block:
+To keep the Git repository lightweight, auditable, and free of opaque binary bloat while preserving complete end-to-end reproducibility:
 
-1. **mu forests** (vanilla, `omega = 1`): use the same sufficient
-   statistics as `countbart`.
-2. **tau forests** (non-vanilla, `omega = Z_trt`): because
-   `omega == 0` for control units, those units contribute zero
-   sufficient statistics to tau leaves — exactly as required by BCF.
-   `(u_vec, r_tree)` are pre-multiplied by `omega` so that
-   `allsuff_loglinear` does the right thing with `basis_dim == 1`.
-3. **Per-group log f**: an auxiliary `log_f_per_group[g][k]` summing
-   the in-sample fit of every forest in group `g` keeps the
-   `r_tree` updates consistent across all six forests.
-4. **kappa and latent variables** use the inherited count-likelihood updates.
-   The existing random-effect arguments do not add a random intercept to the
-   count likelihood and must not be used to claim cluster-adjusted inference.
-
-Internally the data are sorted by `y` so that zeros come first
-(required by the C++ kernel); `order_vec` is returned so you can map
-sorted-order outputs (`yhat`, `*_log`) back to the original units. The
-`*_post` matrices are already in the original order. Optional prediction
-matrices evaluate only the two count-component forests at the supplied rows,
-using training cutpoints; they do not enter fitting or predict the four
-zero-inflation forests. See `tests/check_prediction_rows.R` for checks that
-prediction rows leave fitted draws unchanged.
+- **Committed to Git**:
+  - Full R / C++ package source (`R/`, `src/`, `man/`, `DESCRIPTION`, `NAMESPACE`, `tests/`) and all reproduction scripts (`reproducibility/simulations/scripts/`, `Applied_Study/code/`).
+  - The public RERF Life Span Study input table (`Applied_Study/lssinc07.csv`).
+  - Compact synthetic Monte Carlo summary tables (`reproducibility/simulations/results/tables/`).
+  - Compact applied-study summary CSV tables (`Applied_Study/analysis/tables/T*.csv`).
+  - Plain-text environment and Git commit provenance (`reproducibility/environment/sessionInfo.txt`, `package_versions.csv`, `provenance.json`).
+- **Intentionally NOT committed to Git**:
+  - Binary `.rds` posterior draw objects (`Applied_Study/analysis/*.rds`), multi-megabyte cell-level `.csv.gz` dumps (`Applied_Study/analysis/tables/*.csv.gz`), raw per-seed simulation CSVs (`reproducibility/simulations/results/raw/`), run logs, and generated figures.
+  - All excluded files are regenerated cleanly by running the committed scripts below. If you wish to rebuild downstream applied posterior tables (`Applied_Study/code/11_rebuild_posterior_tables.R`) without refitting MCMC chains, archived posterior `.rds` objects may optionally be downloaded from the tagged GitHub Release asset archive (`v1.0.0`) when published.
 
 ---
 
-# Part II — Paper experiments and replication
+## Reproducing the paper
 
-This section documents the simulation pipeline that produces the
-results reported in the paper
-*CountBCF: Bayesian Causal Forests for Count and Zero-Inflated Count
-Outcomes* (Souto, 2026). Everything in this section lives under the
-`tests/` and `Papers/` folders of this repository and is independent
-of installing the package as a user — it is intended for anyone who
-wants to verify or extend the simulation study.
+Detailed instructions, package requirements, and runtime budgets are provided in [reproducibility/README.md](reproducibility/README.md).
 
-## Directory layout
+### 1. Synthetic Monte Carlo benchmark
 
-```
-tests/
-├── _generate_runners.R       # self-contained scripts per method/design configuration
-├── runners_count/, runners_zi/
-├── sim_count.R, sim_zi.R     # data-generating functions
-├── analyze_results.R        # aggregate CSV replicates, or rebuild from public summaries
-└── analysis/                # local regenerated summaries, tables and plots
-Applied_Study/
-├── lssinc07.csv             # public incidence table
-├── code/                    # analysis, plotting and whitelist export
-└── analysis/                # applied tables, plots and local model objects
-reproducibility/
-├── applied/                 # final tables and required model/posterior objects
-├── simulations/             # aggregate summaries and successful-replicate counts
-├── environment/             # targeted-run provenance
-├── analysis_source_snapshot.zip
-└── source_manifest.json     # base commit and source/data hashes
-```
-
-Rebuild simulation tables and plots from the public aggregate archive with
-`CBCF_SIM_SUMMARY_INPUT=reproducibility/simulations Rscript tests/analyze_results.R`.
-Original per-replicate CSVs, when available locally, can instead be aggregated
-from `tests/results_count/` and `tests/results_zi/`. Historical execution
-provenance is incomplete; a source snapshot does not establish a past clean run.
-
-## Factor grid and DGPs
-
-`tests/_generate_runners.R` emits the one-at-a-time ablation grid
-described in the paper: a reference cell at
-`(N, p, ATE) = (250, 5, 1.25)` plus six ablation cells obtained by
-moving exactly one factor off the reference (`N ∈ {100, 500}`,
-`p ∈ {50, 250}`, `ATE ∈ {0.5, 2.5}`). The two sub-studies share a
-single covariate distribution, propensity model, factor grid, and
-Monte Carlo budget. The DGP factory is parameterised by four functions
-per study:
-
-| Object                | Role                                                    |
-|-----------------------|---------------------------------------------------------|
-| `F_MU_LINEAR / F_MU_NONLINEAR` | prognostic surface (log rate) for the count component |
-| `F_TAU_LIN_CATE / F_TAU_NONLIN_CATE` | moderating surface (response-scale CATE) for the count component |
-| `F_MU_ZI_LIN / F_MU_ZI_NONLIN` | prognostic surface (log-odds) for the structural-zero indicator (ZI study only) |
-| `F_TAU_ZI_LIN_CATE / F_TAU_ZI_NL_CATE` | moderating surface (log-odds) for the structural-zero indicator (ZI study only) |
-
-These functions are crossed with the four count likelihoods (Poisson,
-NB, ZIP, ZINB) to give the eight DGPs reported in the paper. Each
-runner draws `N_SIM = 100` independent replicates with `set.seed(s)`
-for replicate `s`, so any single replicate is reproducible from its
-`(dgp, N, p, ATE, sim_id)` tuple.
-
-## Running the grid
+**Fast smoke test (~20 seconds):** verifies `countbcf`, GLMs, DGP generation, provenance capture (`environment/{sessionInfo.txt,package_versions.csv,provenance.json}`), and summary aggregation on 1 seed (`41001`) with a small MCMC budget:
 
 ```bash
-Rscript tests/_generate_runners.R                # regenerate the runners
-Rscript tests/runners_count/run_count_...R       # run one cell, ~5–15 min
-Rscript tests/analysis/analyze_results.R         # aggregate all .rds → summary_*.csv + plots
+python3 reproducibility/simulations/scripts/run_benchmark.py --mode smoke
+python3 reproducibility/simulations/scripts/summarize_results.py \
+  --raw-dir reproducibility/simulations/results/smoke/raw \
+  --out-dir reproducibility/simulations/results/smoke/tables
 ```
 
-Each runner writes a single `.rds` to `tests/results_count/` or
-`tests/results_zi/` containing per-replicate point estimates,
-posterior summaries, and the realised truths. `analyze_results.R`
-walks the results folders, computes the per-cell metrics defined
-below, and writes the summary CSVs and the PNG / LaTeX outputs used
-in the paper.
+**Verify DGP calibration and `p`-invariance:**
 
-## CSV column reference
+```bash
+Rscript reproducibility/simulations/scripts/verify_dgps.R
+```
 
-`tests/analysis/summary_count.csv` and `summary_zi.csv` have one row
-per `(method, DGP, N, p, ATE)` cell. The columns map onto the
-mathematical notation used in the paper as follows.
+**Rebuild synthetic figures from committed summary tables (no model fitting):**
 
-| Column                  | Symbol in paper                  | Meaning |
-|-------------------------|----------------------------------|---------|
-| `n_sim`                 | `N_sim`                          | Monte Carlo replicates per cell (100). |
-| `rmse_ate`              | RMSE(ATE)                        | RMSE of the posterior-mean ATE against the realised per-replicate ATE. |
-| `ate_bias`              | bias(ATE)                        | Mean signed deviation of posterior-mean ATE from the realised ATE. |
-| `ate_coverage_mean`     | `Cov_{95}(ATE)`                  | Empirical coverage of the 95% posterior interval for the ATE. |
-| `ate_ci_width_mean`     | `W_{95}(ATE)`                    | Mean width of the 95% posterior interval for the ATE. |
-| `pehe_mean`             | PEHE                             | Cross-replicate mean of the precision-in-estimating-heterogeneous-effects metric. |
-| `pehe_sd`               | sd(PEHE)                         | Cross-replicate SD of PEHE (used for the error bars in the paper figures). |
-| `cate_cov95_mean`       | `Cov_{95}(τ̂)`                   | Mean per-unit 95% credible-interval coverage for the CATE. |
-| `cate_ci_width95_mean`  | `W_{95}(τ̂)`                     | Mean per-unit 95% credible-interval width for the CATE. |
-| `elapsed_sec_mean`      | —                                | Mean wall-clock per replicate. |
+```bash
+Rscript reproducibility/simulations/scripts/plot_results.R
+```
 
-Columns suffixed `_sd` are the cross-replicate SDs of the corresponding
-`_mean` quantities. A small number of additional diagnostic columns
-(`rmse_yhat`, `bias_yhat`, `mae_cate`, `cate_bias`, `cate_cor`,
-`cate_cov50_mean`, `cate_sd_true`, `pct_zero`, `pct_struct_zero`) are
-present in the CSV for diagnostic completeness but are not used in the
-paper write-up; consult `tests/analyze_results.R` for the
-definitions.
+**Run the full benchmark (100 paired replicates, seeds `41001..41100`):**
 
-## Plot pipeline
+```bash
+# Reference cell (N=250, P=5, ATE=1.25), all 8 DGPs and 5 methods per study
+python3 reproducibility/simulations/scripts/run_benchmark.py --mode ref
 
-The PNGs in `tests/analysis/plots/` are the ones included in the paper.
-File names follow the pattern
-`<study>_<sweep>_<metric>_<aggregator>.png`, e.g.
-`count_N_cate_cov95_mean.png` is the per-unit CATE 95% coverage across
-the `N` sweep on the count-only sub-study; `_normalized` variants are
-per-DGP normalised to CountBCF's value at the smallest factor level
-(used for the target-ATE sweep, where the absolute scale of PEHE and
-RMSE(ATE) grows with the target ATE for trivial dimensional reasons).
-The LaTeX `\graphicspath` directive in the paper points to
-`../tests/analysis/plots/` so the figures resolve directly from the
-analysis output without copying.
+# Optional: all 6 one-at-a-time ablation cells (N, P, ATE sweeps)
+python3 reproducibility/simulations/scripts/run_benchmark.py --mode ablations
+
+# Aggregate raw replicate CSVs into summary_all.csv, quintiles_all.csv, SUMMARY.md, and .tex tables
+python3 reproducibility/simulations/scripts/summarize_results.py
+Rscript reproducibility/simulations/scripts/plot_results.R
+```
+
+### 2. Applied Life Span Study (LSS) analysis
+
+Run from the repository root (see [Applied_Study/code/README.md](Applied_Study/code/README.md) for memory guards, per-stage details, and estimand definitions):
+
+```bash
+# Clean single-run full reproduction into a fresh output directory
+CBCF_REQUIRE_FRESH=1 CBCF_OUTDIR="$PWD/Applied_Study/analysis/clean_run" CBCF_CORES=1 \
+  bash Applied_Study/code/run_all.sh
+```
+
+To run into a fresh default `Applied_Study/analysis` directory, use `CBCF_REQUIRE_FRESH=1 bash Applied_Study/code/run_all.sh`.
+
+**Rebuild applied figures from committed CSV tables (no model fitting):**
+
+```bash
+CBCF_OUTDIR="$PWD/Applied_Study/analysis" Rscript Applied_Study/code/05_figures.R
+```
+
+### 3. Record local environment and commit provenance
+
+```bash
+python3 reproducibility/simulations/scripts/record_environment.py
+```
 
 ---
 
 ## Citation
 
-If you use `countbcf` or its companion paper in academic work, please
-cite the paper alongside the underlying methodology, including the
-upstream `countbart` package:
-
 ```bibtex
 @unpublished{souto2026countbcf,
-  author = {Souto, Hugo Gobato},
+  author = {Souto, Hugo Gobato and Wang, Eric and Brenner, Alina V. and Shuryak, Igor},
   title  = {{CountBCF}: {B}ayesian Causal Forests for Count and
             Zero-Inflated Count Outcomes},
   year   = {2026}
 }
 ```
 
----
-
 ## Acknowledgements
 
-`countbcf` is a direct extension of the **`countbart`** R package by
-**Nathan B. Wikle** and **Corwin M. Zigler**
-(<https://github.com/nbwikle/estimating-interference>). The entire C++
-sampling backend — log-linear BART, GIG leaf prior, zero-inflation
-handling, the `tree_samples` serialization layer, and the
-`bd/drmu/fit_loglinear` MCMC kernel — is theirs. CountBCF replaces only
-the forest-update step to implement the BCF `(mu, tau)` decomposition.
-Many thanks to those authors, and to Jared Murray for the log-linear
-BART formulation that makes the count likelihood tractable in the
-first place.
+`countbcf` builds directly on the **`countbart`** R package by **Nathan B. Wikle** and **Corwin M. Zigler** (<https://github.com/nbwikle/estimating-interference>) and the log-linear BART formulation of **Jared S. Murray** (2021).
 
-## Author
+## Author & License
 
-**Hugo Gobato Souto**
-Dell Technologies
-[hugo.souto@dell.com](mailto:hugo.souto@dell.com)
-ORCID: <https://orcid.org/0000-0002-7039-0572>
+**Hugo Gobato Souto** — [hugo.souto@dell.com](mailto:hugo.souto@dell.com) — ORCID: <https://orcid.org/0000-0002-7039-0572>
 
-## License
-
-GPL (>= 3), matching the upstream `countbart` license.
+Licensed under **GPL (>= 3)**.

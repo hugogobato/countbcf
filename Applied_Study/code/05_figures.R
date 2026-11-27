@@ -102,7 +102,7 @@ p4 <- ggplot(cells %>% filter(z == 1, endpoint == "solid"),
   scale_colour_manual(values = SEXCOL) +
   labs(x = "Attained age (years)", y = "Excess cases / 10,000 PY", colour = NULL,
        title = "CountBCF excess absolute rate by attained age, all solid cancers",
-       subtitle = "The relative effect fades with age while the absolute burden grows") +
+       subtitle = "Posterior mean per person-year cell; absolute and relative effects have different age patterns") +
   theme(legend.position = "bottom")
 gg(p4, "F04_ear_by_age_sex.png", 10, 4.6)
 
@@ -206,6 +206,8 @@ gg(p9, "F09_overlap.png", 10, 4.2)
 # All three panels use the ratio-of-rates summaries, so the figure and
 # Tables 10-11 report the same quantities.
 mk_sens <- function(df, ttl) {
+  df$spec <- sub("^historical ", "", df$spec)
+  df$spec <- sub("^final reference", "reference", df$spec)
   long <- bind_rows(
     df %>% transmute(spec, q = "exposed-group band ERR", est = att_serr,
                      lo = att_serr_lo, hi = att_serr_hi),

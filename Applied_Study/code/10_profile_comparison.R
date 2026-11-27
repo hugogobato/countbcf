@@ -56,8 +56,9 @@ profile_identity <- list(source_and_data_md5 = identity_md5,
   R_version = R.version.string, countbcf_version = as.character(packageVersion("countbcf")),
   settings = list(nburn = PROFILE_NBURN, nsim = PROFILE_NSIM, nthin = PROFILE_THIN,
     seeds = SEED + 1000L * (1:2), count_model = "nb", include_pihat = "control",
-    ntree_control = 250, ntree_moderate = 50, base_moderate = .25,
-    power_moderate = 3, a0 = NA_real_, variables = vars,
+    ntree_control = 250, ntree_moderate = 50, base_moderate = .95,
+    power_moderate = 3, a0 = NA_real_, a0_moderate = "resolved a0",
+    variables = vars,
     dose_group = "0.5-<2 Gy versus in-city <5 mGy", grid = grid))
 saveRDS(profile_identity, file.path(OUTDIR, "profile_age30_70_identity.rds"))
 if (identical(Sys.getenv("CBCF_PROFILE_IDENTITY_ONLY"), "1")) quit(save = "no", status = 0)
@@ -93,8 +94,9 @@ profile_chain <- function(ch) {
     count_model = "nb", include_pihat = "control",
     nburn = PROFILE_NBURN, nsim = PROFILE_NSIM, nthin = PROFILE_THIN,
     ntree_control = 250, ntree_moderate = 50,
-    base_moderate = .25, power_moderate = 3,
+    base_moderate = .95, power_moderate = 3,
     a0 = NA_real_, return_trees = FALSE, update_interval = 1000,
+    a0_moderate = NULL,
     x_control_predict = predict_x, x_moderate_predict = predict_x,
     pihat_predict = predict_ps)
   profile_memory(paste0("sampler returned for chain ", ch))
@@ -139,15 +141,24 @@ if (nzchar(chain_request)) {
   quit(save = "no", status = 0)
 }
 
-stamp("profile comparison: sequential extended profile chains (no parallel workers)")
+n_prof <- if (identical(Sys.getenv("CBCF_PROFILE_SUMMARISE_ONLY"), "1")) 1L else n_workers(2L)
+stamp("profile comparison: extended profile chains on ", n_prof, " worker(s)")
 if (identical(Sys.getenv("CBCF_PROFILE_SUMMARISE_ONLY"), "1")) {
   stopifnot(all(file.exists(file.path(OUTDIR, paste0("profile_age30_70_chain", 1:2, ".rds")))))
 }
-chains <- lapply(1:2, function(ch) {
-  out <- profile_chain(ch)
-  gc(verbose = FALSE)
-  out
-})
+chains <- if (n_prof > 1L) {
+  mclapply(1:2, function(ch) {
+    out <- profile_chain(ch)
+    gc(verbose = FALSE)
+    out
+  }, mc.cores = n_prof, mc.preschedule = FALSE)
+} else {
+  lapply(1:2, function(ch) {
+    out <- profile_chain(ch)
+    gc(verbose = FALSE)
+    out
+  })
+}
 if (any(vapply(chains, function(x) inherits(x, "try-error") || is.null(x$logrr), logical(1))))
   stop("A profile chain failed")
 saveRDS(list(chains = chains, grid = grid, nburn = PROFILE_NBURN, nsim = PROFILE_NSIM,

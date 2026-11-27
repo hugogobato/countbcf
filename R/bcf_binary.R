@@ -54,11 +54,14 @@
 #' @param randeff_scales XX
 #' @param randeff_df XX
 #' @param debug XX
+#' @param return_trees Retain forest histories for prediction at new covariates.
+#'   Set FALSE to return training-row coefficient draws without storing trees.
 #' @param use_tauscale Use a half-Normal prior on the scale of tau.
 #'
 #' @return A list with elements
-#' \item{tau}{\code{nsim} by \code{n} matrix of posterior samples of individual treatment effects}
-#' \item{mu}{\code{nsim} by \code{n} matrix of posterior samples of individual treatment effects}
+#' \item{tau_post}{\code{nsim} by \code{n} treatment-effect draws, in the original row order and response units}
+#' \item{mu_post}{\code{nsim} by \code{n} prognostic-function draws, including the response mean}
+#' \item{control_fit, moderate_fit}{Saved forests when return_trees=TRUE, otherwise NULL}
 #' \item{sigma}{Length \code{nsim} vector of posterior samples of sigma}
 #' 
 #' @export
@@ -85,13 +88,16 @@ bcf_binary <- function(y, z, #Omega_con=matrix(rep(1,length(y)), ncol=1), Omega_
                             nu = 3, lambda = NULL, sigq = .9, sighat = NULL,
                             include_pi = "control", 
                             use_muscale=TRUE, use_tauscale=TRUE,
-                            debug = FALSE
+                            debug = FALSE, return_trees = TRUE
 ) {
   
   #cat"into main\n")
   
   # TODO: checks for random effects matrices
   
+  if (!is.logical(return_trees) || length(return_trees) != 1L || is.na(return_trees))
+    stop("return_trees must be TRUE or FALSE")
+
   pihat = as.matrix(pihat)
   if( !.ident(length(y),
     #          nrow(Omega_con),
@@ -265,6 +271,7 @@ bcf_binary <- function(y, z, #Omega_con=matrix(rep(1,length(y)), ncol=1), Omega_
          burn = nburn, nd = nsim, thin = nthin,
          lambda = lambda, nu = nu,
          status_interval = update_interval,
+         return_trees = return_trees,
          text_trace=TRUE
     )
   
@@ -272,12 +279,23 @@ bcf_binary <- function(y, z, #Omega_con=matrix(rep(1,length(y)), ncol=1), Omega_
 
   fitbcf = do.call(countbcf:::multibart, const_args)
   
-  control_fit = list(tree_samples = fitbcf$tree_trace[[1]],
-                     str = fitbcf$tree_trace[[1]]$save_string(),
-                     scale=sdy, shift = muy)
-  moderate_fit = list(tree_samples = fitbcf$tree_trace[[2]],
-                     str = fitbcf$tree_trace[[2]]$save_string(),
-                     scale=sdy, shift = 0)
+  control_fit = moderate_fit = NULL
+  if (return_trees) {
+    control_fit = list(tree_samples = fitbcf$tree_trace[[1]],
+                       str = fitbcf$tree_streams[[1]],
+                       scale = sdy, shift = muy)
+    moderate_fit = list(tree_samples = fitbcf$tree_trace[[2]],
+                       str = fitbcf$tree_streams[[2]],
+                       scale = sdy, shift = 0)
+  }
+
+  # The backend already evaluates each saved forest at every training row.
+  # Its scalar coefficients are stored as (1, n, nsim), column-major, without
+  # reordering the input rows. Reshape explicitly across RcppArmadillo versions.
+  coefficient_draws = function(coefs) {
+    stopifnot(length(coefs) == n * nsim)
+    t(matrix(as.numeric(coefs), nrow = n, ncol = nsim))
+  }
   
   
 #  dim(fitbcf$coefs[[1]]) = c(1, n, nsim)
@@ -285,8 +303,8 @@ bcf_binary <- function(y, z, #Omega_con=matrix(rep(1,length(y)), ncol=1), Omega_
   
   out = list(sigma = sdy*fitbcf$sigma,
        yhat = muy + sdy*fitbcf$yhat_post,
-#       mu_post = t(muy + sdy*fitbcf$coefs[[1]][,,,drop=TRUE]),
-#       tau_post = t(sdy*fitbcf$coefs[[2]][,,,drop=TRUE]),
+       mu_post = muy + sdy * coefficient_draws(fitbcf$coefs[[1]]),
+       tau_post = sdy * coefficient_draws(fitbcf$coefs[[2]]),
        #       mu  = m_post,
        #tau = tau_post,
        mu_scale = fitbcf$etas[,1]*sdy,

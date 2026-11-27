@@ -79,7 +79,7 @@ List countbcf(arma::vec y_,
   double miny = INFINITY, maxy = -INFINITY;
   sinfo allys;
 
-  int n_y0 = -1;
+  int n_y0 = 0; // exact length of the leading zero block in sorted y.
 
   for(NumericVector::iterator it = y_.begin(); it != y_.end(); ++it) {
     y.push_back(*it);
@@ -96,6 +96,9 @@ List countbcf(arma::vec y_,
   double ybar = allys.sy/n;
   double shat = sqrt((allys.sy2-n*ybar*ybar)/(n-1));
   if(probit) shat = 1.0;
+  // The Gaussian working scale is unused by the count likelihood, but the
+  // initial random-effects setup still requires a finite positive value.
+  if (!std::isfinite(shat) || shat <= 0.0) shat = 1.0;
 
   double sigma = shat;
 
@@ -249,6 +252,21 @@ List countbcf(arma::vec y_,
     } else {
       prior_info[i].c = leaf_c;
       prior_info[i].d = leaf_d;
+    }
+
+    // Optional per-forest leaf parameters let the count tau forest use its
+    // separately calibrated concentration. Topology evidence and leaf draws
+    // both read this pinfo, so the override applies to the full posterior.
+    if (spec.containsElementNamed("leaf_c") != spec.containsElementNamed("leaf_d"))
+      stop("Both per-forest leaf_c and leaf_d are required");
+    if (spec.containsElementNamed("leaf_c")) {
+      double forest_c = as<double>(spec["leaf_c"]);
+      double forest_d = as<double>(spec["leaf_d"]);
+      if (!std::isfinite(forest_c) || !std::isfinite(forest_d) ||
+          forest_c <= 0 || forest_d <= 0)
+        stop("Per-forest leaf_c and leaf_d must be finite and positive");
+      prior_info[i].c = forest_c;
+      prior_info[i].d = forest_d;
     }
 
     prior_info[i].alpha = spec["alpha"];
@@ -665,6 +683,7 @@ List countbcf(arma::vec y_,
                       _["gamma"] = gamma_post,
                       _["random_sd_post"] = random_sd_post,
                       _["tree_trace"] = final_tree_trace,
+                      _["n_zero"] = n_y0,
                       _["y_last"] = y
   ));
 }

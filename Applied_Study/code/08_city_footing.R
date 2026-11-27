@@ -16,7 +16,11 @@ stopifnot(requireNamespace("posterior", quietly = TRUE))
 QUICK <- nzchar(Sys.getenv("CBCF_QUICK"))
 NB <- if (QUICK) 200L else NBURN_MAIN
 NS <- if (QUICK) 100L else NSIM_MAIN
-NCORE <- n_workers(6)
+NT <- if (QUICK) 1L else NTHIN_MAIN
+NB_CITY <- if (QUICK) 200L else NBURN_LOW
+NS_CITY <- if (QUICK) 100L else NSIM_LOW
+NT_CITY <- if (QUICK) 1L else NTHIN_LOW
+NCORE <- n_workers(7L)
 
 d  <- read_lss()
 ds <- build_ds(d, "solid", "cola02w10")
@@ -84,25 +88,43 @@ city_stats <- function(r) {
     base_na = draw_wmean(exp(r$logmu) * 1e4, w, which(cl$city_f == "Nagasaki"  & cl$z == 0)))
 }
 
-stamp("chain-wise fits for the city statistic")
-chains <- mclapply(1:2, function(ch)
-  city_stats(fit_cbcf(sub_low, label = paste0("chain", ch), ps_spec = "main",
-                      nburn = NB, nsim = NS, seed = SEED + 1000L * ch)),
-  mc.cores = min(2L, NCORE), mc.preschedule = FALSE)
-stopifnot(!any(vapply(chains, is.null, logical(1))))
+city_path <- file.path(OUTDIR, "city_statistic_draws.rds")
+reuse_city <- file.exists(city_path) && !identical(Sys.getenv("CBCF_CITY_FORCE"), "1")
+chains <- NULL
+if (reuse_city) {
+  arch <- readRDS(city_path)
+  if (is.list(arch) && length(arch$chains) == 2L &&
+      identical(as.integer(arch$nburn), as.integer(NB_CITY)) &&
+      identical(as.integer(arch$nsim), as.integer(NS_CITY)) &&
+      identical(as.integer(arch$nthin %||% 1L), as.integer(NT_CITY)) &&
+      identical(as.integer(arch$seeds), SEED + 1000L * (1:2))) {
+    stamp("reusing extended city_statistic_draws.rds from 02_countbcf_main")
+    chains <- arch$chains
+  }
+}
+if (is.null(chains)) {
+  stamp("chain-wise fits for the city statistic (", NB_CITY, "+", NS_CITY, "x", NT_CITY, ")")
+  chains <- mclapply(1:2, function(ch)
+    city_stats(fit_cbcf(sub_low, label = paste0("chain", ch), ps_spec = "main",
+                        nburn = NB_CITY, nsim = NS_CITY, nthin = NT_CITY,
+                        update_interval = if (NT_CITY > 1L) 2000L else 1000L,
+                        seed = SEED + 1000L * ch)),
+    mc.cores = min(2L, NCORE), mc.preschedule = FALSE)
+  stopifnot(!any(vapply(chains, is.null, logical(1))))
 
-derived <- function(s) c(s, list(
-  d_naga_hiro_err   = s$err_na  - s$err_hi,
-  d_naga_hiro_serr  = s$serr_na - s$serr_hi,
-  sep_hi_err  = s$cate_err_hi  - s$ate_err,
-  sep_na_err  = s$cate_err_na  - s$ate_err,
-  sep_hi_serr = s$cate_serr_hi - s$ate_serr,
-  sep_na_serr = s$cate_serr_na - s$ate_serr))
-chains <- lapply(chains, derived)
-saveRDS(list(chains = chains, nburn = NB, nsim = NS,
-             seeds = SEED + 1000L * (1:2),
-             estimand = "ratio of person-year-weighted counterfactual rates minus one"),
-        file.path(OUTDIR, "city_statistic_draws.rds"))
+  derived <- function(s) c(s, list(
+    d_naga_hiro_err   = s$err_na  - s$err_hi,
+    d_naga_hiro_serr  = s$serr_na - s$serr_hi,
+    sep_hi_err  = s$cate_err_hi  - s$ate_err,
+    sep_na_err  = s$cate_err_na  - s$ate_err,
+    sep_hi_serr = s$cate_serr_hi - s$ate_serr,
+    sep_na_serr = s$cate_serr_na - s$ate_serr))
+  chains <- lapply(chains, derived)
+  saveRDS(list(chains = chains, nburn = NB_CITY, nsim = NS_CITY, nthin = NT_CITY,
+               seeds = SEED + 1000L * (1:2),
+               estimand = "ratio of person-year-weighted counterfactual rates minus one"),
+          city_path)
+}
 
 QOI <- names(chains[[1]])
 mcmc_tab <- bind_rows(lapply(QOI, function(q) {
@@ -123,6 +145,20 @@ mcmc_tab <- bind_rows(lapply(QOI, function(q) {
 }))
 write_csv(mcmc_tab, file.path(TAB, "T34_city_footing_mcmc.csv"))
 print(as.data.frame(mcmc_tab), digits = 4)
+
+rank_prec <- bind_rows(lapply(QOI, function(q) {
+  X <- do.call(cbind, lapply(chains, `[[`, q)); x <- as.numeric(X)
+  qs <- quantile(x, c(.025, .975))
+  mc <- posterior::mcse_quantile(X, probs = c(.025, .975))
+  tibble(quantity = q, mean = mean(x), lo = unname(qs[1]), hi = unname(qs[2]),
+         rhat = posterior::rhat(X), ess_bulk = posterior::ess_bulk(X),
+         ess_tail = posterior::ess_tail(X), mcse_mean = posterior::mcse_mean(X),
+         mcse_q025 = unname(mc[1]), mcse_q975 = unname(mc[2]),
+         lo_over_mcse = unname(qs[1] / mc[1]),
+         hi_over_mcse = unname(qs[2] / mc[2]),
+         endpoint_mcse_fraction = max(mc) / diff(qs))
+}))
+write_csv(rank_prec, file.path(TAB, "T34b_city_rank_precision.csv"))
 
 pooled <- lapply(QOI, function(q) unlist(lapply(chains, `[[`, q)))
 names(pooled) <- QOI
@@ -250,9 +286,9 @@ print(as.data.frame(D %>% dplyr::select(spec, n_cells, pihat_min, pihat_max,
 # =====================================================================
 # 4.  Gradient or step?  The low band split by dose  (Igor d)
 # =====================================================================
-# A radiation effect must grow with dose inside the band.  A population
-# offset attached to being in the exposed ring at all shows up as a step at
-# the 5 mGy boundary and no gradient above it.
+# A simple linear dose effect predicts increasing ERR within the band.
+# A population offset can instead produce a level shift. Separate category
+# fits with wide intervals do not identify either pattern.
 SUBBANDS <- tribble(
   ~name,        ~lo,    ~hi,
   "5-<20 mGy",  0.005,  0.020,

@@ -3,12 +3,12 @@
 ##  and produce density plots of the posterior ATE for each DGP, with a
 ##  vertical line at the true ATE.
 ##
-##  Outputs (under tests/results/):
+##  Outputs (under example/results/):
 ##    ate_density.png             4-panel facet, one DGP per panel
 ##    ate_density_table.csv       merged per-DGP summary across both models
 ##
 ##  Usage (from package root):
-##    Rscript tests/plot_ate.R
+##    Rscript example/plot_ate.R
 ################################################################################
 
 suppressMessages({
@@ -19,7 +19,7 @@ suppressMessages({
 
 .this_dir <- tryCatch(
   dirname(sys.frame(1)$ofile),
-  error = function(e) "tests"
+  error = function(e) "example"
 )
 RESULTS_DIR <- file.path(.this_dir, "results")
 

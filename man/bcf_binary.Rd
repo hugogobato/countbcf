@@ -33,7 +33,8 @@ bcf_binary(
   include_pi = "control",
   use_muscale = TRUE,
   use_tauscale = TRUE,
-  debug = FALSE
+  debug = FALSE,
+  return_trees = TRUE
 )
 }
 \arguments{
@@ -96,11 +97,14 @@ or "both" are HIGHLY recommended with observational data.}
 \item{use_tauscale}{Use a half-Normal prior on the scale of tau.}
 
 \item{debug}{XX}
+
+\item{return_trees}{Retain forest histories for prediction at new covariates. Set FALSE to return training-row coefficient draws without storing trees.}
 }
 \value{
 A list with elements
-\item{tau}{\code{nsim} by \code{n} matrix of posterior samples of individual treatment effects}
-\item{mu}{\code{nsim} by \code{n} matrix of posterior samples of individual treatment effects}
+\item{tau_post}{\code{nsim} by \code{n} treatment-effect draws in the original row order and response units}
+\item{mu_post}{\code{nsim} by \code{n} prognostic-function draws including the response mean}
+\item{control_fit, moderate_fit}{Saved forests when return_trees=TRUE, otherwise NULL}
 \item{sigma}{Length \code{nsim} vector of posterior samples of sigma}
 }
 \description{

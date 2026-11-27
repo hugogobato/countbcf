@@ -42,8 +42,14 @@ for (p in c(OUTDIR, TAB, PLT)) dir.create(p, showWarnings = FALSE, recursive = T
 stamp <- function(...) message(sprintf("[%s] ", format(Sys.time(), "%H:%M:%S")), ...)
 
 # ---- MCMC budget ----------------------------------------------------
-NBURN_MAIN <- 2000L; NSIM_MAIN <- 1000L
-NBURN_SENS <- 1000L; NSIM_SENS <- 1000L
+NBURN_MAIN <- as.integer(Sys.getenv("CBCF_NBURN_MAIN", "2000"))
+NSIM_MAIN  <- as.integer(Sys.getenv("CBCF_NSIM_MAIN",  "1000"))
+NTHIN_MAIN <- as.integer(Sys.getenv("CBCF_NTHIN_MAIN", "1"))
+NBURN_LOW  <- as.integer(Sys.getenv("CBCF_NBURN_LOW",  "6000"))
+NSIM_LOW   <- as.integer(Sys.getenv("CBCF_NSIM_LOW",   "2000"))
+NTHIN_LOW  <- as.integer(Sys.getenv("CBCF_NTHIN_LOW",  "10"))
+NBURN_SENS <- as.integer(Sys.getenv("CBCF_NBURN_SENS", "1000"))
+NSIM_SENS  <- as.integer(Sys.getenv("CBCF_NSIM_SENS",  "1000"))
 SEED       <- 20260724L
 
 # Dose-band cutpoints on weighted (gamma + 10 x neutron) DS02 organ dose, Gy
@@ -142,10 +148,10 @@ contrast_ds <- function(ds, treated) {
 # =====================================================================
 # 2. Propensity score
 # =====================================================================
-# The exposure here is the survivor's location and shielding at 08:15 on
-# 6/9 August 1945.  Distance from the hypocentre is deliberately EXCLUDED
-# from the score: it is the (near-deterministic) dose mechanism, not a
-# confounder, and conditioning on it destroys positivity.  What is left is
+# Exposure depends on location and shielding at the August 1945 bombings.
+# Distance nearly determines dose and is omitted from the primary score
+# because conditioning on it leaves little overlap. Distance-related
+# background risk can therefore remain unadjusted.  What is left is
 # the demographic composition of the arms, which is where the arms really
 # do differ (Hiroshima:Nagasaki mix in particular).
 
@@ -196,9 +202,10 @@ fit_cbcf <- function(sub, label = "", ps_spec = "main", pihat = NULL,
                      x_control_vars = c("agex", "age", "sex", "city"),
                      x_moderate_vars = c("agex", "age", "sex", "city"),
                      count_model = "nb", nburn = NBURN_SENS, nsim = NSIM_SENS,
+                     nthin = 1L, update_interval = 1000L,
                      ntree_control = 250, ntree_moderate = 50,
-                     base_moderate = 0.25, power_moderate = 3,
-                     a0 = NA, include_pihat = "control",
+                     base_moderate = 0.95, power_moderate = 3,
+                     a0 = NA, a0_moderate = NULL, include_pihat = "control",
                      cluster_re = FALSE, re_var = "cluster", seed = SEED, scale = 1e4,
                      keep_draws = TRUE, trim = NULL) {
 
@@ -234,11 +241,12 @@ fit_cbcf <- function(sub, label = "", ps_spec = "main", pihat = NULL,
   fit <- countbcf::countbcf(
     y = sub$outcome, z = sub$z, x_control = xc, x_moderate = xm,
     pihat = pihat, offset = sub$pyr, count_model = count_model,
-    include_pihat = include_pihat, nburn = nburn, nsim = nsim,
+    include_pihat = include_pihat, nburn = nburn, nsim = nsim, nthin = nthin,
     ntree_control = ntree_control, ntree_moderate = ntree_moderate,
     base_moderate = base_moderate, power_moderate = power_moderate, a0 = a0,
+    a0_moderate = a0_moderate,
     randeff_design = re_design, randeff_variance_component_design = re_q,
-    update_interval = 1000)
+    update_interval = update_interval)
 
   logmu <- fit$mu_f_post                        # nsim x n : log control rate
   logrr <- fit$tau_f_post                       # nsim x n : log RR = tau(x)
@@ -397,14 +405,10 @@ add_bands <- function(cells) {
 
 #' Gelman-Rubin R-hat and effective sample size from a list of chains.
 rhat_ess <- function(chains) {
-  m <- length(chains); n <- length(chains[[1]])
+  stopifnot(requireNamespace("posterior", quietly = TRUE))
   X <- do.call(cbind, chains)
-  W <- mean(apply(X, 2, var)); B <- n * var(colMeans(X))
-  vhat <- (n - 1) / n * W + B / n
-  rh <- sqrt(vhat / W)
-  ess <- tryCatch(sum(coda::effectiveSize(coda::as.mcmc.list(
-    lapply(chains, coda::as.mcmc)))), error = function(e) NA_real_)
-  c(rhat = rh, ess = ess)
+  c(rhat = posterior::rhat(X), ess = posterior::ess_bulk(X),
+    ess_tail = posterior::ess_tail(X), mcse = posterior::mcse_mean(X))
 }
 
 #' VanderWeele-Ding E-value for a rate ratio and its CI.
@@ -419,12 +423,13 @@ evalue_ci <- function(lo, hi) {
 n_workers <- function(want) {
   requested <- suppressWarnings(as.integer(Sys.getenv("CBCF_CORES", "1")))
   if (!is.finite(requested) || requested < 1L) requested <- 1L
-  # A forest fit can allocate several copies of the posterior matrices.
-  # Leave ample memory for the desktop and any unrelated experiments.
+  per_worker_gb <- suppressWarnings(as.numeric(Sys.getenv("CBCF_WORKER_MEM_GB", "2.5")))
+  if (!is.finite(per_worker_gb) || per_worker_gb <= 0) per_worker_gb <- 2.5
+  # Leave ample memory (8 GiB reserve) for the desktop and any unrelated work.
   available <- tryCatch({
     ln <- readLines("/proc/meminfo")
     as.numeric(sub(".*?([0-9]+).*", "\\1", ln[grepl("^MemAvailable:", ln)])) / 1024^2
   }, error = function(e) NA_real_)
-  safe <- if (is.finite(available)) max(1L, floor((available - 8) / 6)) else 1L
+  safe <- if (is.finite(available)) max(1L, floor((available - 8) / per_worker_gb)) else 1L
   max(1L, min(as.integer(want), requested, safe))
 }

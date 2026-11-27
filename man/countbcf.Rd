@@ -25,7 +25,7 @@ countbcf(
   z_conc = 3.5/sqrt(2),
   base_control = 0.95,
   power_control = 2,
-  base_moderate = 0.25,
+  base_moderate = 0.95,
   power_moderate = 3,
   kappa_a = 5,
   kappa_b = 3,
@@ -40,7 +40,8 @@ countbcf(
   debug = FALSE,
   x_control_predict = NULL,
   x_moderate_predict = x_control_predict,
-  pihat_predict = NULL
+  pihat_predict = NULL,
+  a0_moderate = NULL
 )
 }
 \arguments{
@@ -85,11 +86,12 @@ forests \eqn{\mu_{f_0}, \mu_{f_1}} (used in ZI models).}
 \item{nztree_moderate}{Number of trees in the zero-inflation moderating
 forests \eqn{\tau_{f_0}, \tau_{f_1}} (used in ZI models).}
 
-\item{a0}{Concentration parameter of the count-component leaf prior, shared by
-the mu and tau forests. \code{NA} uses the default estimator from Murray
-(2021).}
+\item{a0}{Pointwise log-function prior scale for the count prognostic forest.
+\code{NA} uses the empirical estimate one half times the difference between
+\code{log(max(q95(y), 1))} and the mean log offset. The offset term is zero
+when \code{offset = NULL}; non-finite or non-positive estimates fall back to 1.}
 
-\item{z_conc}{Concentration parameter of the zero-inflation leaf prior, shared
+\item{z_conc}{Prior scale of the zero-inflation leaf prior, shared
 by the mu and tau forests.}
 
 \item{base_control}{Base for the BART tree prior on the prognostic forests.}
@@ -143,6 +145,13 @@ Zero-inflation forests are not predicted by these arguments.}
 
 \item{pihat_predict}{Propensity estimates for prediction rows, required when
 the fitted model includes propensity in either count-component forest.}
+
+\item{a0_moderate}{Count moderating-forest prior scale. Defaults to
+\code{a0}, giving pointwise log-function prior variance \code{a0^2} for the
+count treatment-effect forest. Supply \code{NA} to retain the historical
+shared count leaf concentration, or a finite positive scalar to set another
+count moderator scale. This argument is appended to preserve positional
+compatibility.}
 
 }
 \value{
@@ -199,17 +208,20 @@ with \eqn{Y_i = 0} when \eqn{S_i = 1} and
 \eqn{\mathrm{NegBin}(\lambda_i, \kappa)}) otherwise. The total is therefore
 2 forests for non-ZI models and 6 for ZI models.
 
-The leaf prior is the GIG mixture from Murray (2021), with
-concentration \code{a0} (count component) and \code{z_conc}
-(zero-inflation components). The \eqn{\mu} and \eqn{\tau} forests within a
-component share this leaf concentration; the stronger shrinkage of the
-\eqn{\tau} (treatment-effect) forests is delivered by the tree-count ratio
-and the stub-biased tree-shape prior rather than by a separate concentration.
-With the leaf scale calibrated for \code{ntree_control} trees but applied to
-the smaller \code{ntree_moderate}-tree \eqn{\tau} forest, the implied prior on
-the treatment-effect function has standard deviation
-\code{a0 * sqrt(ntree_moderate / ntree_control)}, so heterogeneous treatment
-effects are more strongly shrunk than the prognostic component.
+The leaf prior is the GIG mixture from Murray (2021). The count prognostic
+forest is calibrated to pointwise log-function variance \code{a0^2}; by
+default the count moderating forest is separately calibrated to variance
+\code{a0^2}, using \code{a0_moderate = a0}. Each count prognostic leaf then has
+log variance \code{a0^2 / ntree_control}, and each count moderating leaf has
+variance \code{a0^2 / ntree_moderate}. The leaf multiplier is an equal-weight
+Gamma/inverse-Gamma mixture: its concentration \eqn{c} solves
+\eqn{\mathrm{trigamma}(c)} equal to the target log variance, and its rate or
+scale is \eqn{d=\exp(\mathrm{digamma}(c))}, centering the prior log leaf at
+zero. The same \eqn{(c,d)} pair enters both the tree topology likelihood and
+leaf sampling. Zero-inflation forests retain their shared \code{z_conc}
+calibration, with per-leaf variance \code{z_conc^2 / nztree_control}; their
+moderator function variance remains
+\code{z_conc^2 * nztree_moderate / nztree_control}.
 
 Data are internally sorted by \code{y} so that zeros come first; the
 permutation is returned as \code{order_vec} and is applied to every

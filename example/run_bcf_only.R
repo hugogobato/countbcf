@@ -2,7 +2,7 @@
 ##  One run per DGP: fit bcf_binary (Gaussian BCF via multibart on counts) and
 ##  save the ATE posterior + per-unit summaries as CSV files for later plotting.
 ##
-##  Outputs (under tests/results/):
+##  Outputs (under example/results/):
 ##    bcf_ate_posterior.csv      long format: dgp, iter, ate
 ##    bcf_unit_estimates.csv     long format: dgp, unit, z, true_cate,
 ##                                            tau_post_mean, yhat_post_mean
@@ -10,16 +10,16 @@
 ##                                        true_ate, elapsed_sec
 ##
 ##  Usage (from package root):
-##    Rscript tests/run_bcf_only.R
+##    Rscript example/run_bcf_only.R
 ################################################################################
 
 suppressMessages({
-  library(countbart)
+  library(countbcf)
 })
 
 .this_dir <- tryCatch(
   dirname(sys.frame(1)$ofile),
-  error = function(e) "tests"
+  error = function(e) "example"
 )
 source(file.path(.this_dir, "dgps.R"))
 

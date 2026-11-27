@@ -45,6 +45,7 @@ tot <- af %>% group_by(endpoint) %>%
             cases = sum(treated_cases), af = excess_cases / cases,
             preston_excess = sum(p_excess), preston_cases = sum(p_cases),
             .groups = "drop")
+tot$interval_note <- "lo and hi sum marginal interval endpoints; they are not a joint 95% interval"
 write_csv(tot, file.path(TAB, "T31_total_excess.csv"))
 print(as.data.frame(tot), digits = 4)
 stamp("06 done -> ", TAB)

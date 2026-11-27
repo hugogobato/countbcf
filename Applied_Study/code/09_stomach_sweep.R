@@ -1,37 +1,10 @@
 #!/usr/bin/env Rscript
-# =====================================================================
-# 09  The regularisation sweep, repeated for stomach cancer.
-#
-#  Section 1.6.4 reports that CountBCF returns an essentially flat ERR
-#  surface for stomach at high dose (posterior PY-weighted SD of the
-#  per-cell ERR = 0.004) and argues that this is differential shrinkage
-#  behaving correctly on a weak signal rather than over-shrinkage.  Until
-#  now that argument rested on the published significance tests plus a
-#  single CountBCF fit: the twelve-setting regularisation sweep of
-#  Section 1.8 had only ever been run for the all-solid endpoint, and
-#  Section 1.15 recorded the gap as an open item.
-#
-#  This script closes it.  The grid is byte-for-byte the grid of
-#  03_sensitivity.R part A, so the stomach column is directly comparable
-#  with the all-solid one:
-#     * ntree_moderate in {10, 25, 50, 100, 200}   (moderating forest only)
-#     * (base, power) in {(0.05,4), (0.25,3), (0.5,2), (0.95,2)}
-#                                                  (moderating forest only)
-#     * a0 x {0.5, 1, 2}                           (SHARED by both forests,
-#       R/countbcf.R:90, implied treatment-effect prior scale
-#       a0 * sqrt(ntree_moderate / ntree_control))
-#
-#  The question a sweep has to answer for a NULL heterogeneity result is
-#  the mirror image of the one it answers for a positive one.  For
-#  all-solid we ask whether a modifier that separates at the defaults
-#  still separates when the moderating forest is tightened.  For stomach
-#  we ask whether a modifier that does NOT separate at the defaults
-#  appears once the moderating forest is loosened.  So the reported
-#  quantities are the flatness of the surface (het_sd_err), the number of
-#  the 49 subgroup separation tests that fire on the standardised scale,
-#  the largest subgroup deviation from the ATE in either direction, and
-#  the three contrasts the all-solid sweep features.
-# =====================================================================
+# Stomach high-dose prior sensitivity using the same eleven unique settings
+# as the all-solid sweep. Summaries include exposed-group standardized ERR,
+# weighted cell-ERR variation and subgroup-minus-cohort interval counts.
+# The count forests retain separate own-tree leaf calibration; joint scale
+# multipliers change both a0 and a0_moderate. This is a sensitivity analysis
+# of the specified model, not a search over models or a flatness guarantee.
 
 source(file.path(Sys.getenv("CBCF_ROOT", "."), "Applied_Study/code/common.R"))
 suppressMessages(library(countbcf))
@@ -95,17 +68,22 @@ stamp("stomach high-dose contrast: ", nrow(sub_stom), " cells, ",
       sum(sub_stom$outcome[sub_stom$z == 1]), " exposed cases")
 
 grid <- bind_rows(
-  tibble(spec = paste0("ntree_moderate=", c(10, 25, 50, 100, 200)),
+  tibble(spec = c("ntree_moderate=10", "ntree_moderate=25",
+                  "final reference (ntree_moderate=50)",
+                  "ntree_moderate=100", "ntree_moderate=200"),
          ntree_moderate = c(10, 25, 50, 100, 200),
-         base_moderate = 0.25, power_moderate = 3, a0mult = 1),
-  tibble(spec = c("tau tree prior (0.05,4) tight", "tau tree prior (0.25,3) default",
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = 1, a0_moderate_mult = 1),
+  tibble(spec = c("tau tree prior (0.05,4) tight", "historical tau tree prior (0.25,3)",
                   "tau tree prior (0.5,2) loose", "tau tree prior (0.95,2) mu-like"),
          ntree_moderate = 50,
          base_moderate = c(0.05, 0.25, 0.5, 0.95),
-         power_moderate = c(4, 3, 2, 2), a0mult = 1),
-  tibble(spec = paste0("a0 x ", c(0.5, 1, 2), " (both forests)"),
+         power_moderate = c(4, 3, 2, 2),
+         a0mult = 1, a0_moderate_mult = 1),
+  tibble(spec = paste0("count scales x ", c(0.5, 2), " (mu and tau)"),
          ntree_moderate = 50,
-         base_moderate = 0.25, power_moderate = 3, a0mult = c(0.5, 1, 2)))
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = c(0.5, 2), a0_moderate_mult = c(0.5, 2)))
 
 # default a0 computed on this contrast's own outcome, exactly as in 03
 a0_default <- 0.5 * (log(max(quantile(sub_stom$outcome, 0.95), 1)) -
@@ -113,22 +91,26 @@ a0_default <- 0.5 * (log(max(quantile(sub_stom$outcome, 0.95), 1)) -
 a0_default <- if (!is.finite(a0_default) || a0_default <= 0) 1 else a0_default
 stamp("default a0 for the stomach contrast = ", signif(a0_default, 4))
 
-stamp("stomach regularisation sweep: ", nrow(grid), " fits")
+stamp("stomach regularisation sweep: ", nrow(grid), " fits on ", n_workers(nrow(grid)), " workers")
 res <- mclapply(seq_len(nrow(grid)), function(k) {
   g <- grid[k, ]
   run_spec(sub_stom, g$spec, ntree_moderate = g$ntree_moderate,
            base_moderate = g$base_moderate, power_moderate = g$power_moderate,
-           a0 = a0_default * g$a0mult)
-}, mc.cores = n_workers(6), mc.preschedule = FALSE)
+           a0 = a0_default * g$a0mult,
+           a0_moderate = a0_default * g$a0_moderate_mult)
+}, mc.cores = n_workers(nrow(grid)), mc.preschedule = FALSE)
 
-S <- bind_rows(res) %>% mutate(family = "stomach tau regularisation", .before = 1)
-# as in 03: the (0.25,3) depth prior and a0 x 1 ARE the default specification,
-# so three of the twelve rows are the same fit reported once per sweep
-S$is_default_repeat <- as.vector(duplicated(round(cbind(
-  S$att_serr, S$het_sd_err, S$d_serr_young_old), 8)))
+S <- bind_rows(res) %>% left_join(grid, by = "spec") %>%
+  mutate(family = "stomach tau regularisation", .before = 1)
+stopifnot(!any(duplicated(grid %>% dplyr::select(ntree_moderate, base_moderate,
+                                           power_moderate, a0mult,
+                                           a0_moderate_mult))))
+S$is_default_repeat <- FALSE
 write_csv(S, file.path(TAB, "T41_stomach_regularisation.csv"))
 
-print(as.data.frame(S %>% dplyr::select(spec, att_serr, att_serr_lo, att_serr_hi,
+print(as.data.frame(S %>% dplyr::select(spec, ntree_moderate, base_moderate,
+  power_moderate, a0mult, a0_moderate_mult,
+  att_serr, att_serr_lo, att_serr_hi,
   het_sd_err, het_sd_err_lo, het_sd_err_hi, n_sep_serr, n_sep_percell,
   max_abs_d_serr, widest_d_serr_ci)), digits = 3)
 cat("\n-- subgroup contrasts on the standardised footing --\n")

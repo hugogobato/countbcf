@@ -9,12 +9,13 @@
 #  * subgroup CATEs reported WITH the (CATE - ATE) contrast, so a subgroup
 #    counts as a finding only if its posterior credibly separates from the
 #    global effect.
-#  * the CountBCF ERR surface is put side by side with the refitted
+#  * the all-solid CountBCF ERR surface is put side by side with the refitted
 #    Preston (2007) ERR model to isolate what is genuinely new.
 # =====================================================================
 
 source(file.path(Sys.getenv("CBCF_ROOT", "."), "Applied_Study/code/common.R"))
 suppressMessages(library(countbcf))
+stopifnot(requireNamespace("posterior", quietly = TRUE))
 
 d <- read_lss()
 
@@ -23,30 +24,48 @@ SPECS <- tribble(
   "solid",   "solid",   "cola02w10",  "All solid cancers (colon dose)",
   "stomach", "stomach", "stoa02w10",  "Stomach cancer (stomach dose)")
 CONTRASTS <- c("low", "medium", "high")
-CHAINS    <- c(1L, 2L)
+CHAINS    <- seq_len(as.integer(Sys.getenv("CBCF_MAIN_NCHAINS", "4")))
 
 jobs <- expand_grid(i = seq_len(nrow(SPECS)), treated = CONTRASTS, chain = CHAINS) %>%
   mutate(endpoint = SPECS$endpoint[i], outcome = SPECS$outcome[i],
          dose_var = SPECS$dose_var[i],
+         nburn = ifelse(treated == "low", NBURN_LOW, NBURN_MAIN),
+         nsim  = ifelse(treated == "low", NSIM_LOW,  NSIM_MAIN),
+         nthin = ifelse(treated == "low", NTHIN_LOW, NTHIN_MAIN),
+         update_interval = ifelse(treated == "low", 2000L, 1000L),
          label = paste(endpoint, treated, sep = ":"),
          job = paste(label, chain, sep = "/"))
+selected_label <- Sys.getenv("CBCF_MAIN_LABEL")
+if (nzchar(selected_label)) jobs <- jobs %>% filter(label == selected_label)
+stopifnot(nrow(jobs) >= 2L)
 
-stamp("main fits: ", nrow(jobs), " chains on ", n_workers(5), " workers")
+n_w <- n_workers(nrow(jobs))
+stamp("main fits: ", nrow(jobs), " chains on ", n_w, " workers",
+      " (low: ", NBURN_LOW, "+", NSIM_LOW, "x", NTHIN_LOW,
+      "; med/high: ", NBURN_MAIN, "+", NSIM_MAIN, "x", NTHIN_MAIN, ")")
 
 run_job <- function(k) {
   j <- jobs[k, ]
   ds  <- build_ds(d, j$outcome, j$dose_var, band_var = "colon", include_nic = FALSE)
   sub <- contrast_ds(ds, j$treated)
   r <- fit_cbcf(sub, label = j$label, ps_spec = "main",
-                nburn = NBURN_MAIN, nsim = NSIM_MAIN,
+                nburn = j$nburn, nsim = j$nsim, nthin = j$nthin,
+                update_interval = j$update_interval,
                 seed = SEED + 1000L * j$chain, keep_draws = TRUE)
   r$chain <- j$chain; r$endpoint <- j$endpoint; r$treated <- j$treated
+  r$nburn <- j$nburn; r$nsim <- j$nsim; r$nthin <- j$nthin
   r
 }
 
 t0 <- Sys.time()
-fits <- mclapply(seq_len(nrow(jobs)), run_job,
-                 mc.cores = n_workers(5), mc.preschedule = FALSE)
+# Schedule the longer low-dose chains first so workers finish evenly, then
+# restore canonical job order for all downstream tables.
+run_order <- order(jobs$treated != "low", seq_len(nrow(jobs)))
+fits_ord <- mclapply(run_order, run_job,
+                     mc.cores = n_w, mc.preschedule = FALSE)
+fits <- vector("list", nrow(jobs))
+fits[run_order] <- fits_ord
+rm(fits_ord)
 stamp("fits done in ", round(difftime(Sys.time(), t0, units = "mins"), 1), " min")
 bad <- vapply(fits, function(f) inherits(f, "try-error") || is.null(f$cells), logical(1))
 if (any(bad)) { print(fits[bad]); stop("some chains failed") }
@@ -55,6 +74,7 @@ names(fits) <- jobs$job
 # =====================================================================
 # 1. Convergence diagnostics, then pool chains
 # =====================================================================
+statistic_draws <- list()
 conv <- bind_rows(lapply(unique(jobs$label), function(lab) {
   ff <- fits[jobs$job[jobs$label == lab]]
   ch <- lapply(ff, function(f) draw_wmean(ear_mat(f$logmu, f$logrr), f$cells$pyr,
@@ -73,32 +93,175 @@ conv <- bind_rows(lapply(unique(jobs$label), function(lab) {
       draw_serr(f$logmu, f$logrr, w, gi(f$cells$city_f == "Hiroshima"))
   })
   ka <- lapply(ff, function(f) f$kappa)
+  statistic_draws[[lab]] <<- list(att_ear = ch, att_cell_err = ch_err,
+    att_band_err = ch_serr, city_band_err_difference = ch_city, kappa = ka)
   re_ear <- rhat_ess(ch); re_err <- rhat_ess(ch_err)
   re_ser <- rhat_ess(ch_serr); re_cty <- rhat_ess(ch_city)
   tibble(label = lab,
          rhat_att_ear = re_ear[["rhat"]],   ess_att_ear = re_ear[["ess"]],
          rhat_att_err = re_err[["rhat"]],   ess_att_err = re_err[["ess"]],
          rhat_att_serr = re_ser[["rhat"]],  ess_att_serr = re_ser[["ess"]],
-         mcse_att_serr = sd(unlist(ch_serr)) / sqrt(re_ser[["ess"]]),
+         ess_tail_att_serr = re_ser[["ess_tail"]],
+         mcse_att_serr = re_ser[["mcse"]],
          rhat_city_serr = re_cty[["rhat"]], ess_city_serr = re_cty[["ess"]],
-         mcse_city_serr = sd(unlist(ch_city)) / sqrt(re_cty[["ess"]]),
+         ess_tail_city_serr = re_cty[["ess_tail"]],
+         mcse_city_serr = re_cty[["mcse"]],
          rhat_kappa = rhat_ess(ka)["rhat"],
+         ess_kappa = rhat_ess(ka)["ess"],
+         ess_tail_kappa = rhat_ess(ka)["ess_tail"],
          kappa_mean = mean(unlist(ka)),
          kappa_lo = quantile(unlist(ka), .025), kappa_hi = quantile(unlist(ka), .975))
 }))
 write_csv(conv, file.path(TAB, "T11_mcmc_convergence.csv"))
+saveRDS(list(draws = statistic_draws,
+  settings = list(nburn = NBURN_MAIN, nsim = NSIM_MAIN, nthin = NTHIN_MAIN,
+    seeds = SEED + 1000L * CHAINS)), file.path(OUTDIR, "main_statistic_draws.rds"))
 print(as.data.frame(conv), digits = 4)
 
-# pool the two chains for every label
-pool <- lapply(unique(jobs$label), function(lab) {
-  ff <- fits[jobs$job[jobs$label == lab]]
-  list(label = lab, endpoint = ff[[1]]$endpoint, treated = ff[[1]]$treated,
-       cells = ff[[1]]$cells,
-       logmu = do.call(rbind, lapply(ff, `[[`, "logmu")),
-       logrr = do.call(rbind, lapply(ff, `[[`, "logrr")),
-       kappa = unlist(lapply(ff, `[[`, "kappa")))
+# Rank-based diagnostics, endpoint MCSE screens, canonical-departure precision,
+# and compact city-statistic draws for the extended low-dose chains.
+low_quantities <- function(r) {
+  cl <- add_bands(r$cells); tr <- which(cl$z == 1); w <- cl$pyr
+  out <- list(
+    ate_serr = draw_serr(r$logmu, r$logrr, w),
+    att_serr = draw_serr(r$logmu, r$logrr, w, tr),
+    att_ear  = draw_wmean(ear_mat(r$logmu, r$logrr), w, tr),
+    kappa    = r$kappa)
+  err <- exp(r$logrr) - 1
+  out$att_err <- draw_wmean(err, w, tr)
+  for (v in c("sex_f", "agex_b", "age_b", "city_f")) {
+    for (lv in levels(cl[[v]])) {
+      idx <- which(cl[[v]] == lv)
+      out[[paste("subgroup_minus_cohort", v, lv, sep = ":")]] <-
+        draw_serr(r$logmu, r$logrr, w, idx) - out$ate_serr
+    }
+  }
+  hi <- intersect(tr, which(cl$city_f == "Hiroshima"))
+  na <- intersect(tr, which(cl$city_f == "Nagasaki"))
+  out$serr_hi <- draw_serr(r$logmu, r$logrr, w, hi)
+  out$serr_na <- draw_serr(r$logmu, r$logrr, w, na)
+  out$d_naga_hiro_serr <- out$serr_na - out$serr_hi
+  idx <- unique(round(seq(1, nrow(cl), length.out = 7)))
+  for (i in idx) {
+    out[[paste0("unit_err:", i)]]   <- err[, i]
+    out[[paste0("unit_logmu:", i)]] <- r$logmu[, i]
+    out[[paste0("unit_logrr:", i)]] <- r$logrr[, i]
+  }
+  out
+}
+
+low_labels <- c("solid:low", "stomach:low")
+low_qoi <- lapply(fits[jobs$job[jobs$label %in% low_labels]], low_quantities)
+low_diag <- bind_rows(lapply(low_labels, function(lab) {
+  jj <- jobs$job[jobs$label == lab]
+  bind_rows(lapply(names(low_qoi[[jj[1]]]), function(nm) {
+    X <- do.call(cbind, lapply(low_qoi[jj], `[[`, nm)); x <- as.numeric(X)
+    qs <- quantile(x, c(.025, .975))
+    mc <- posterior::mcse_quantile(X, probs = c(.025, .975))
+    tibble(label = lab, quantity = nm, mean = mean(x),
+           lo = unname(qs[1]), hi = unname(qs[2]),
+           rhat = posterior::rhat(X),
+           ess_bulk = posterior::ess_bulk(X), ess_tail = posterior::ess_tail(X),
+           mcse_mean = posterior::mcse_mean(X),
+           mcse_q025 = unname(mc[1]), mcse_q975 = unname(mc[2]),
+           endpoint_mcse_fraction = max(mc) / diff(qs))
+  }))
+}))
+write_csv(low_diag, file.path(TAB, "T11b_lowdose_rank_diagnostics.csv"))
+low_gates <- low_diag %>% group_by(label) %>%
+  summarise(max_rhat = max(rhat), min_bulk = min(ess_bulk),
+            min_tail = min(ess_tail),
+            max_endpoint_fraction = max(endpoint_mcse_fraction), .groups = "drop")
+write_csv(low_gates, file.path(TAB, "T11c_lowdose_gate_summary.csv"))
+print(as.data.frame(low_gates), digits = 4)
+low_exceptions <- low_diag %>% filter(endpoint_mcse_fraction > 0.05)
+write_csv(low_exceptions, file.path(TAB, "T11d_lowdose_precision_exceptions.csv"))
+rm(low_qoi)
+
+# Save compact city-statistic draws from solid:low so 08_city_footing.R reuses
+# the exact same extended chains without refitting them.
+extract_city_stats <- function(r) {
+  cl <- r$cells; w <- cl$pyr; tr <- which(cl$z == 1); err <- exp(r$logrr) - 1
+  gi <- function(f) intersect(which(f), tr)
+  hiT <- gi(cl$city_f == "Hiroshima"); naT <- gi(cl$city_f == "Nagasaki")
+  hiA <- which(cl$city_f == "Hiroshima"); naA <- which(cl$city_f == "Nagasaki")
+  x <- list(
+    err_hi = draw_wmean(err, w, hiT), err_na = draw_wmean(err, w, naT),
+    serr_hi = draw_serr(r$logmu, r$logrr, w, hiT),
+    serr_na = draw_serr(r$logmu, r$logrr, w, naT),
+    att_err = draw_wmean(err, w, tr),
+    att_serr = draw_serr(r$logmu, r$logrr, w, tr),
+    ate_err = draw_wmean(err, w),
+    ate_serr = draw_serr(r$logmu, r$logrr, w),
+    cate_err_hi = draw_wmean(err, w, hiA), cate_err_na = draw_wmean(err, w, naA),
+    cate_serr_hi = draw_serr(r$logmu, r$logrr, w, hiA),
+    cate_serr_na = draw_serr(r$logmu, r$logrr, w, naA),
+    base_hi = draw_wmean(exp(r$logmu) * 1e4, w, which(cl$city_f == "Hiroshima" & cl$z == 0)),
+    base_na = draw_wmean(exp(r$logmu) * 1e4, w, which(cl$city_f == "Nagasaki" & cl$z == 0)))
+  c(x, list(
+    d_naga_hiro_err = x$err_na - x$err_hi,
+    d_naga_hiro_serr = x$serr_na - x$serr_hi,
+    sep_hi_err = x$cate_err_hi - x$ate_err,
+    sep_na_err = x$cate_err_na - x$ate_err,
+    sep_hi_serr = x$cate_serr_hi - x$ate_serr,
+    sep_na_serr = x$cate_serr_na - x$ate_serr))
+}
+city_chains <- lapply(fits[jobs$job[jobs$label == "solid:low"]], extract_city_stats)
+saveRDS(list(chains = city_chains, nburn = NBURN_LOW, nsim = NSIM_LOW,
+             nthin = NTHIN_LOW, seeds = SEED + 1000L * CHAINS,
+             estimand = "ratio of person-year-weighted counterfactual rates minus one"),
+        file.path(OUTDIR, "city_statistic_draws.rds"))
+
+# Canonical-comparator precision audit on the extended solid:low chains.
+pf_audit <- readRDS(file.path(OUTDIR, "preston_fit.rds"))$preston_par
+canon_chains <- lapply(fits[jobs$job[jobs$label == "solid:low"]], function(r) {
+  cl <- add_bands(r$cells); p <- pf_audit$ERR; k <- pf_audit$p0
+  pk <- ifelse(cl$sex == 2, p[k + 2], p[k + 1]) * cl$dose *
+    exp(p[k + 3] * (cl$agex - 30) + p[k + 4] * log(cl$age / 70))
+  q <- list()
+  for (v in c("city_f", "tsx_b")) {
+    for (lv in levels(cl[[v]])) {
+      idx <- which(cl$z == 1 & cl[[v]] == lv)
+      wr <- sweep(exp(r$logmu[, idx, drop = FALSE]), 2, cl$pyr[idx], "*")
+      den <- rowSums(wr)
+      cb <- rowSums(wr * (exp(r$logrr[, idx, drop = FALSE]) - 1)) / den
+      ref <- as.numeric(wr %*% pk[idx]) / den
+      q[[paste(v, lv, "minus_canonical", sep = ":")]] <- cb - ref
+    }
+  }
+  q
 })
-names(pool) <- unique(jobs$label)
+canon_prec <- bind_rows(lapply(names(canon_chains[[1]]), function(nm) {
+  X <- do.call(cbind, lapply(canon_chains, `[[`, nm)); x <- as.numeric(X)
+  qs <- quantile(x, c(.025, .975))
+  mc <- posterior::mcse_quantile(X, probs = c(.025, .975))
+  tibble(quantity = nm, mean = mean(x), lo = unname(qs[1]), hi = unname(qs[2]),
+         rhat = posterior::rhat(X), ess_bulk = posterior::ess_bulk(X),
+         ess_tail = posterior::ess_tail(X), mcse_mean = posterior::mcse_mean(X),
+         mcse_q025 = unname(mc[1]), mcse_q975 = unname(mc[2]),
+         lo_over_mcse = unname(qs[1] / mc[1]),
+         hi_over_mcse = unname(qs[2] / mc[2]),
+         endpoint_mcse_fraction = max(mc) / diff(qs))
+}))
+write_csv(canon_prec, file.path(TAB, "T17c_lowdose_canonical_precision.csv"))
+rm(city_chains, canon_chains, pf_audit)
+
+# Pool the two chains for every label, freeing fits incrementally to cap RAM.
+ord_labels <- unique(jobs$label)
+pool <- vector("list", length(ord_labels))
+names(pool) <- ord_labels
+for (lab in ord_labels) {
+  jj <- jobs$job[jobs$label == lab]
+  ff <- fits[jj]
+  pool[[lab]] <- list(
+    label = lab, endpoint = ff[[1]]$endpoint, treated = ff[[1]]$treated,
+    cells = ff[[1]]$cells,
+    logmu = do.call(rbind, lapply(ff, `[[`, "logmu")),
+    logrr = do.call(rbind, lapply(ff, `[[`, "logrr")),
+    kappa = unlist(lapply(ff, `[[`, "kappa")))
+  fits[jj] <- list(NULL)
+  rm(ff)
+}
 rm(fits); gc(verbose = FALSE)
 
 # =====================================================================
@@ -206,6 +369,7 @@ stamp("CountBCF vs the refitted Preston ERR model")
 # exposure and attained age -- no key matching, no within-band collapsing.
 pf <- readRDS(file.path(OUTDIR, "preston_fit.rds"))$preston_par
 preston_surface <- function(cl, kind = "ERR") {
+  stopifnot(all(startsWith(cl$label, "solid:")))
   par <- pf[[kind]]; k <- pf$p0
   bs <- ifelse(cl$sex == 2, par[k + 2], par[k + 1])
   bs * cl$dose * exp(par[k + 3] * (cl$agex - 30) + par[k + 4] * log(cl$age / 70))
@@ -247,7 +411,7 @@ compare_preston <- function(p, by) {
   }))
 }
 
-newness <- bind_rows(lapply(pool, function(p)
+newness <- bind_rows(lapply(Filter(function(p) identical(p$endpoint, "solid"), pool), function(p)
   bind_rows(lapply(list("all", c("sex_f"), c("agex_b"), c("age_b"), c("city_f"),
                         c("tsx_b"), c("sex_f", "agex_b")), function(b) {
     if (identical(b, "all")) {
@@ -263,7 +427,7 @@ write_csv(newness, file.path(TAB, "T17_vs_preston_model.csv"))
 # filter must select on departs_serr, not on the per-cell flag.  Both flags
 # are shown so the two footings can never be conflated again.
 stamp("subgroups whose CountBCF ERR departs from the Preston-model ERR:")
-print(as.data.frame(newness %>% filter(departs_serr | departs, cases >= 20) %>%
+print(as.data.frame(newness %>% filter(departs_serr, cases >= 20) %>%
   dplyr::select(label, by, subgroup, cases,
                 preston_serr, cbcf_serr, diff_serr, diff_serr_lo, diff_serr_hi,
                 departs_serr,
@@ -275,7 +439,7 @@ write_csv(dep_count, file.path(TAB, "T17b_departure_counts.csv"))
 print(as.data.frame(dep_count))
 
 # cell-level agreement between the two surfaces (treated cells)
-agree <- bind_rows(lapply(pool, function(p) {
+agree <- bind_rows(lapply(Filter(function(p) identical(p$endpoint, "solid"), pool), function(p) {
   cl <- p$cells
   pk <- preston_surface(cl, "ERR")
   tr <- which(cl$z == 1 & is.finite(pk))

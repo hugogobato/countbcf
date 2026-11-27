@@ -7,8 +7,13 @@ export CBCF_ROOT="${CBCF_ROOT:-$(pwd)}"
 export CBCF_CORES="${CBCF_CORES:-1}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export CBCF_OUTDIR="${CBCF_OUTDIR:-$CBCF_ROOT/Applied_Study/analysis}"
-export CBCF_MAX_MEMORY_GB="${CBCF_MAX_MEMORY_GB:-6}"
+export CBCF_MAX_MEMORY_GB="${CBCF_MAX_MEMORY_GB:-8}"
+export CBCF_REPRO_DESTINATION="${CBCF_REPRO_DESTINATION:-$CBCF_ROOT/reproducibility}"
 LOG="$CBCF_OUTDIR/logs"
+if [ "${CBCF_REQUIRE_FRESH:-0}" = "1" ] && find "$CBCF_OUTDIR" -mindepth 1 -print -quit | grep -q .; then
+  echo "Refusing to reuse nonempty output directory: $CBCF_OUTDIR" >&2
+  exit 2
+fi
 mkdir -p "$LOG"
 
 # Refuse a new job if its cap would consume the desktop/other-work reserve.
@@ -26,6 +31,9 @@ check_memory_budget
 # Preserve the executable source and base commit at execution time, rather
 # than trying to reconstruct provenance from a later working tree.
 python3 "$CBCF_ROOT/Applied_Study/code/export_reproducibility.py" --root "$CBCF_ROOT" --source-only --destination "$LOG/execution_source"
+python3 -c 'import json, os, pathlib
+keys = ("CBCF_CORES", "CBCF_MAX_MEMORY_GB", "CBCF_WORKER_MEM_GB", "CBCF_NBURN_MAIN", "CBCF_NSIM_MAIN", "CBCF_NTHIN_MAIN", "CBCF_NBURN_LOW", "CBCF_NSIM_LOW", "CBCF_NTHIN_LOW", "CBCF_NBURN_SENS", "CBCF_NSIM_SENS", "CBCF_PROFILE_NBURN", "CBCF_PROFILE_NSIM", "CBCF_PROFILE_THIN", "CBCF_PROFILE_NCHAINS", "CBCF_R_LIBRARY", "CBCF_REPRO_DESTINATION", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+pathlib.Path(os.environ["CBCF_OUTDIR"], "logs/run_environment_overrides.json").write_text(json.dumps({k:os.environ.get(k) for k in keys}, indent=2)+"\n")'
 
 # Build the captured local source in an isolated library. Preserve R's normal
 # library search paths for dependencies; common.R prepends CBCF_R_LIBRARY.
@@ -48,7 +56,19 @@ ip <- as.data.frame(installed.packages()[, c("Package", "Version")], stringsAsFa
 write.csv(ip[order(ip$Package), ], file.path(Sys.getenv("CBCF_OUTDIR"), "logs/package_versions.csv"), row.names = FALSE)
 writeLines(c(find.package("countbcf"), as.character(packageVersion("countbcf"))), file.path(Sys.getenv("CBCF_OUTDIR"), "logs/loaded_package.txt"))'
 
-for s in 01_eda_parametric 02_countbcf_main 03_sensitivity 04_overlap_cluster 06_attributable 07_lowdose_city 08_city_footing 09_stomach_sweep 10_profile_comparison 05_figures; do
+check_pipeline_identity() {
+  Rscript "$CBCF_ROOT/Applied_Study/code/check_run_identity.R"
+}
+check_pipeline_identity
+
+run_script() {
+  local s="$1"
+  local marker="$LOG/$s.done"
+  check_pipeline_identity
+  if [ -f "$marker" ]; then
+    echo ">>> completed stage reused: $s"
+    return
+  fi
   check_memory_budget
   echo ">>> $s"
   if command -v prlimit >/dev/null 2>&1; then
@@ -56,7 +76,12 @@ for s in 01_eda_parametric 02_countbcf_main 03_sensitivity 04_overlap_cluster 06
   else
     Rscript "$CBCF_ROOT/Applied_Study/code/$s.R" 2>&1 | tee "$LOG/$s.log"
   fi
+  touch "$marker"
+}
+
+for s in 01_eda_parametric 02_countbcf_main 03_sensitivity 04_overlap_cluster 06_attributable 07_lowdose_city 08_city_footing 09_stomach_sweep 10_profile_comparison 05_figures; do
+  run_script "$s"
 done
-python3 "$CBCF_ROOT/Applied_Study/code/export_reproducibility.py" --root "$CBCF_ROOT" --analysis "$CBCF_OUTDIR"
+python3 "$CBCF_ROOT/Applied_Study/code/export_reproducibility.py" --root "$CBCF_ROOT" --analysis "$CBCF_OUTDIR" --destination "$CBCF_REPRO_DESTINATION"
 echo ">>> done. Outputs: $CBCF_OUTDIR"
 echo ">>> environment: $LOG/sessionInfo.txt, package_versions.csv"

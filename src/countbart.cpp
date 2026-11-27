@@ -73,7 +73,7 @@ List countbart(arma::vec y_,
   double miny = INFINITY, maxy = -INFINITY;
   sinfo allys; // sufficient stats for all of y, use to initialize the bart trees.
 
-  int n_y0 = -1; // size of 0-block for zero-inflated models (assumes y_ is sorted).
+  int n_y0 = 0; // size of 0-block for zero-inflated models (assumes y_ is sorted).
 
   for(NumericVector::iterator it = y_.begin(); it != y_.end(); ++it) {
     y.push_back(*it);
@@ -93,6 +93,9 @@ List countbart(arma::vec y_,
   double ybar = allys.sy/n; // sample mean
   double shat = sqrt((allys.sy2-n*ybar*ybar)/(n-1)); // sample standard deviation
   if(probit) shat = 1.0;
+  // The Gaussian working scale is unused by the count likelihood, but the
+  // initial random-effects setup still requires a finite positive value.
+  if (!std::isfinite(shat) || shat <= 0.0) shat = 1.0;
   
   double sigma = shat;
 
@@ -856,6 +859,7 @@ List countbart(arma::vec y_,
                       _["tree_streams"] = Rtree_streams,
                       _["tree_serials"] = Rtree_serial_streams,
                       _["tree_trace"] = final_tree_trace,
+                      _["n_zero"] = n_y0,
                       _["y_last"] = y
   ));
 }

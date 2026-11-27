@@ -1,10 +1,10 @@
 #!/usr/bin/env Rscript
 # Reconstruct final city/profile tables from compact archived draws; no fitting.
-# CBCF_REPLICATION_INPUT defaults to reproducibility/applied (models + tables).
+# CBCF_REPLICATION_INPUT defaults to Applied_Study/analysis (or CBCF_OUTDIR).
 # CBCF_OUTDIR chooses an output analysis directory, as in the other scripts.
 source(file.path(Sys.getenv("CBCF_ROOT", "."), "Applied_Study/code/common.R"))
 stopifnot(requireNamespace("posterior", quietly = TRUE), requireNamespace("coda", quietly = TRUE))
-INPUT <- Sys.getenv("CBCF_REPLICATION_INPUT", file.path(ROOT, "reproducibility", "applied"))
+INPUT <- Sys.getenv("CBCF_REPLICATION_INPUT", OUTDIR)
 artifact <- function(name, table = FALSE) {
   candidates <- c(file.path(INPUT, if (table) "tables" else "models", name),
                   file.path(INPUT, name), file.path(if (table) TAB else OUTDIR, name))
@@ -89,6 +89,20 @@ mcmc_tab <- bind_rows(lapply(QOI, function(q) {
 }))
 write_csv(mcmc_tab, file.path(TAB, "T34_city_footing_mcmc.csv"))
 print(as.data.frame(mcmc_tab), digits = 4)
+
+rank_prec <- bind_rows(lapply(QOI, function(q) {
+  X <- do.call(cbind, lapply(chains, `[[`, q)); x <- as.numeric(X)
+  qs <- quantile(x, c(.025, .975))
+  mc <- posterior::mcse_quantile(X, probs = c(.025, .975))
+  tibble(quantity = q, mean = mean(x), lo = unname(qs[1]), hi = unname(qs[2]),
+         rhat = posterior::rhat(X), ess_bulk = posterior::ess_bulk(X),
+         ess_tail = posterior::ess_tail(X), mcse_mean = posterior::mcse_mean(X),
+         mcse_q025 = unname(mc[1]), mcse_q975 = unname(mc[2]),
+         lo_over_mcse = unname(qs[1] / mc[1]),
+         hi_over_mcse = unname(qs[2] / mc[2]),
+         endpoint_mcse_fraction = max(mc) / diff(qs))
+}))
+write_csv(rank_prec, file.path(TAB, "T34b_city_rank_precision.csv"))
 
 pooled <- lapply(QOI, function(q) unlist(lapply(chains, `[[`, q)))
 names(pooled) <- QOI

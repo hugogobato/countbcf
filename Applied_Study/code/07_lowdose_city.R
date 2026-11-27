@@ -1,11 +1,12 @@
 #!/usr/bin/env Rscript
 # Sensitivity of the 5-<100 mGy Nagasaki-minus-Hiroshima ERR contrast.
-# Compare moderating-forest tree counts/depth, the shared leaf concentration,
+# Compare moderating-forest tree counts/depth, a joint count-scale sensitivity,
 # propensity models, trimming, and not-in-city handling. Report both the
 # ratio of person-year-weighted counterfactual rates minus one and the
 # weighted average of cell ERRs, with explicit labels. Only the particular
 # refitted Preston specification places city in the baseline alone.
-# The leaf concentration is shared by both count-component forests.
+# The final prognostic and treatment forests are separately calibrated but
+# default to the same resolved a0. This sensitivity changes both count scales.
 # Fixed [0.10,0.90] trimming removes no cells here; quantile trimming does.
 
 source(file.path(Sys.getenv("CBCF_ROOT", "."), "Applied_Study/code/common.R"))
@@ -35,35 +36,43 @@ score_city <- function(r, spec, family = "") {
 }
 
 grid <- bind_rows(
-  tibble(spec = paste0("ntree_moderate=", c(10, 25, 50, 100, 200)),
+  tibble(spec = c("ntree_moderate=10", "ntree_moderate=25",
+                  "final reference (ntree_moderate=50)",
+                  "ntree_moderate=100", "ntree_moderate=200"),
          family = "moderating forest", ntree_moderate = c(10, 25, 50, 100, 200),
-         base_moderate = 0.25, power_moderate = 3, a0mult = 1,
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = 1, a0_moderate_mult = 1,
          ps = "main", trim_q = NA_real_, nic = FALSE),
   tibble(spec = c("tau tree prior (0.05,4) tight", "tau tree prior (0.5,2) loose",
                   "tau tree prior (0.95,2) mu-like"),
          family = "moderating forest", ntree_moderate = 50,
          base_moderate = c(0.05, 0.5, 0.95), power_moderate = c(4, 2, 2),
-         a0mult = 1, ps = "main", trim_q = NA_real_, nic = FALSE),
-  tibble(spec = paste0("a0 x ", c(0.5, 2), " (both forests)"),
-         family = "shared leaf concentration", ntree_moderate = 50,
-         base_moderate = 0.25, power_moderate = 3, a0mult = c(0.5, 2),
+         a0mult = 1, a0_moderate_mult = 1,
+         ps = "main", trim_q = NA_real_, nic = FALSE),
+  tibble(spec = paste0("count scales x ", c(0.5, 2), " (mu and tau)"),
+         family = "count forest scales", ntree_moderate = 50,
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = c(0.5, 2), a0_moderate_mult = c(0.5, 2),
          ps = "main", trim_q = NA_real_, nic = FALSE),
   tibble(spec = paste0("PS = ", c("const", "simple", "rich", "forest")),
          family = "propensity score", ntree_moderate = 50,
-         base_moderate = 0.25, power_moderate = 3, a0mult = 1,
+         base_moderate = 0.95, power_moderate = 3,
+         a0mult = 1, a0_moderate_mult = 1,
          ps = c("const", "simple", "rich", "forest"), trim_q = NA_real_, nic = FALSE),
   tibble(spec = "trim to central 90% of pihat", family = "data",
-         ntree_moderate = 50, base_moderate = 0.25, power_moderate = 3,
-         a0mult = 1, ps = "main", trim_q = 0.05, nic = FALSE),
+         ntree_moderate = 50, base_moderate = 0.95, power_moderate = 3,
+         a0mult = 1, a0_moderate_mult = 1,
+         ps = "main", trim_q = 0.05, nic = FALSE),
   tibble(spec = "NIC included in control arm", family = "data",
-         ntree_moderate = 50, base_moderate = 0.25, power_moderate = 3,
-         a0mult = 1, ps = "main", trim_q = NA_real_, nic = TRUE))
+         ntree_moderate = 50, base_moderate = 0.95, power_moderate = 3,
+         a0mult = 1, a0_moderate_mult = 1,
+         ps = "main", trim_q = NA_real_, nic = TRUE))
 
 a0_default <- 0.5 * (log(max(quantile(sub_low$outcome, 0.95), 1)) -
                      mean(log(sub_low$pyr)))
 a0_default <- if (!is.finite(a0_default) || a0_default <= 0) 1 else a0_default
 
-stamp("low-dose city check: ", nrow(grid), " fits")
+stamp("low-dose city check: ", nrow(grid), " fits on ", n_workers(nrow(grid)), " workers")
 res <- mclapply(seq_len(nrow(grid)), function(k) {
   g <- grid[k, ]
   s <- sub_low; xcv <- c("agex", "age", "sex", "city")
@@ -82,11 +91,12 @@ res <- mclapply(seq_len(nrow(grid)), function(k) {
                          base_moderate = g$base_moderate,
                          power_moderate = g$power_moderate,
                          a0 = a0_default * g$a0mult,
+                         a0_moderate = a0_default * g$a0_moderate_mult,
                          nburn = NBURN_SENS, nsim = NSIM_SENS),
                 error = function(e) { stamp("FAILED ", g$spec, ": ", conditionMessage(e)); NULL })
   if (is.null(r)) return(NULL)
   out <- score_city(r, g$spec, g$family); rm(r); gc(verbose = FALSE); out
-}, mc.cores = n_workers(6), mc.preschedule = FALSE)
+}, mc.cores = n_workers(nrow(grid)), mc.preschedule = FALSE)
 
 C <- bind_rows(res) %>%
   mutate(separates_std     = (d_serr_naga_hiro_lo > 0) | (d_serr_naga_hiro_hi < 0),

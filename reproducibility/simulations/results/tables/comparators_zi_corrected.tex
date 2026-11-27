@@ -1,0 +1,32 @@
+\begin{tabular}{llrrrrrrrr}
+\toprule
+& & & \multicolumn{3}{c}{ATE} & \multicolumn{4}{c}{CATE} \\
+\cmidrule(lr){4-6}\cmidrule(lr){7-10}
+Design & Method & $r$ & RMSE & Cov. (\%) & Width & PEHE (Mean) & PEHE (Med.) & Cov. (\%) & Width \\
+\midrule
+Linear ZIP & CountBCF & 100 & 0.36 & 91.0 & 1.33 & 1.39 & 1.30 & 97.3 & 4.95 \\
+ & Gaussian BCF & 100 & 0.41 & 89.0 & 1.25 & 2.06 & 1.97 & 88.4 & 4.53 \\
+ & ZIP GLM & 99 & 0.35 & 92.9 & 1.37 & 0.98 & 0.93 & 95.9 & 3.23 \\
+ & ZINB GLM & 100 & 0.35 & 94.0 & 1.38 & 0.99 & 0.93 & 96.0 & 3.26 \\
+ & Causal forest & 100 & 0.42 & 94.0 & 1.58 & 2.40 & 2.32 & 63.4 & 2.56 \\
+\addlinespace
+Nonlinear ZIP & CountBCF & 100 & 0.39 & 92.0 & 1.47 & 2.02 & 1.77 & 95.9 & 5.46 \\
+ & Gaussian BCF & 100 & 0.44 & 88.0 & 1.49 & 3.24 & 3.02 & 85.0 & 5.72 \\
+ & ZIP GLM & 100 & 0.40 & 94.0 & 1.48 & 2.78 & 2.61 & 74.4 & 3.40 \\
+ & ZINB GLM & 99 & 0.44 & 97.0 & 1.91 & 3.29 & 3.06 & 83.8 & 4.39 \\
+ & Causal forest & 100 & 0.42 & 98.0 & 1.95 & 3.01 & 2.90 & 60.5 & 2.94 \\
+\addlinespace
+Linear ZINB & CountBCF & 100 & 0.52 & 97.0 & 2.23 & 2.02 & 1.94 & 96.6 & 7.23 \\
+ & Gaussian BCF & 100 & 0.62 & 87.0 & 1.85 & 3.33 & 3.07 & 87.4 & 5.87 \\
+ & ZIP GLM & 100 & 0.52 & 86.0 & 1.46 & 1.80 & 1.70 & 83.2 & 3.42 \\
+ & ZINB GLM & 90 & 0.59 & 98.9 & 2.36 & 1.81 & 1.74 & 94.9 & 5.31 \\
+ & Causal forest & 100 & 0.53 & 96.0 & 2.29 & 2.51 & 2.44 & 71.5 & 3.35 \\
+\addlinespace
+Nonlinear ZINB & CountBCF & 100 & 0.59 & 95.0 & 2.40 & 2.60 & 2.42 & 95.8 & 7.30 \\
+ & Gaussian BCF & 100 & 0.73 & 81.0 & 1.95 & 4.96 & 4.23 & 84.8 & 6.39 \\
+ & ZIP GLM & 100 & 0.58 & 82.0 & 1.62 & 3.10 & 2.87 & 70.3 & 3.69 \\
+ & ZINB GLM & 79 & 0.61 & 96.2 & 3.22 & 4.04 & 3.47 & 89.6 & 7.05 \\
+ & Causal forest & 100 & 0.59 & 98.0 & 2.59 & 3.12 & 2.92 & 66.4 & 3.59 \\
+\addlinespace
+\bottomrule
+\end{tabular}

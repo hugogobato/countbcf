@@ -41,7 +41,7 @@ List multibart(arma::vec y_,
 {
 
   //Rcout << paths[0] << endl << paths[1];
-  
+
   bool randeff = true;
   if(random_var_ix.n_elem == 1) {
     randeff = false;
@@ -63,7 +63,7 @@ List multibart(arma::vec y_,
   /* Read, format y
   *****************************************************************************/
   Rcout << "Reading in y\n\n";
-  
+
   std::vector<double> y; //storage for y
   double miny = INFINITY, maxy = -INFINITY;
   sinfo allys;       //sufficient stats for all of y, use to initialize the bart trees.
@@ -81,7 +81,7 @@ List multibart(arma::vec y_,
   double ybar = allys.sy/n; //sample mean
   double shat = sqrt((allys.sy2-n*ybar*ybar)/(n-1)); //sample standard deviation
   if(probit) shat = 1.0;
-  
+
   double sigma = shat;
 
   /*****************************************************************************
@@ -89,9 +89,9 @@ List multibart(arma::vec y_,
   *****************************************************************************/
 
   Rcout << "Setting up designs\n\n";
-  
+
   size_t num_designs = bart_designs.size();
-  
+
   std::vector<std::vector<double> > x(num_designs);
   std::vector<std::vector<int> > groups(num_designs);
   std::vector<bool> group(num_designs);
@@ -100,37 +100,37 @@ List multibart(arma::vec y_,
   std::vector<size_t> covariate_dim(num_designs);
 
   for(size_t i=0; i<num_designs; i++) {
-    
+
     Rcout << "design " << i << endl;
-    
+
     List dtemp = bart_designs[i];
-    
+
     //Rcout << "desi " << i << endl;
-    
+
     //the n*p numbers for x are stored as the p for first obs, then p for second, and so on.
     //std::vector<double> x_con;
-    
+
     bool g = dtemp["group"];
     group[i] = g;
-    
+
     Rcout << "group setting: " << g << endl;
-    
+
     IntegerVector gt_ = dtemp["groups"];
     for(IntegerVector::iterator it=gt_.begin(); it!= gt_.end(); ++it) {
       groups[i].push_back(*it);
     }
-    
+
     NumericVector xt_ = dtemp["X"];
     for(NumericVector::iterator it=xt_.begin(); it!= xt_.end(); ++it) {
       x[i].push_back(*it);
     }
     size_t p = x[i].size()/n;
     covariate_dim[i] = p;
-    
+
     Rcout << "Instantiated covariate matrix " << i+1 << " with " << p << " columns" << endl;
-    
+
     //Rcout << "a " << i << endl;
-    
+
     xinfo xi;
     xi.resize(p);
     List x_info_list = dtemp["info"];
@@ -143,9 +143,9 @@ List multibart(arma::vec y_,
       xi[j] = tmp2;
     }
     x_info[i] = xi;
-    
+
     //Rcout << "b " << i << endl;
-    
+
     Omega[i] = as<arma::mat>(dtemp["Omega"]); // 1 and Z vectors are here
 
   }
@@ -153,7 +153,7 @@ List multibart(arma::vec y_,
   /*****************************************************************************
   /* Set up forests
   *****************************************************************************/
-  
+
   Rcout << "Setting up forests\n\n";
 
   size_t num_forests = bart_specs.size();
@@ -162,33 +162,33 @@ List multibart(arma::vec y_,
   std::vector<std::vector<double> > allfits(num_forests);
   std::vector<double> r_tree(n);
   std::fill(r_tree.begin(), r_tree.end(), 0.0);
-  
+
   std::vector<dinfo> di(num_forests);
   std::vector<std::vector<std::vector<tree::tree_cp> > > node_pointers(num_forests);
   std::vector<double> sample_eta(num_forests);
-  
+
   std::vector<std::stringstream> tree_streams(num_forests);
   std::vector<std::stringstream> serial_streams(num_forests);
   std::vector<Rcpp::CharacterVector> Rtree_streams(num_forests);
-  
+
   std::vector<tree_samples> final_tree_trace(num_forests);
-  
+
   double* ftemp  = new double[n]; //fit of current tree
   for(size_t i=0; i<num_forests; ++i) {
-    
+
     //Rcout << i << endl;
-    
+
     //Rcout << i << endl;
     List spec = bart_specs[i];
-    
+
     double es = spec["sample_eta"];
     sample_eta[i] = es;
-    
+
     int desi = spec["design_index"];
     size_t ntree = spec["ntree"];
     trees[i].resize(ntree);
     prior_info[i].vanilla = spec["vanilla"];
-    
+
     //tree_streams[i].precision(10);
     /*
     tree_streams[i] << x_info[desi] << endl;
@@ -197,7 +197,7 @@ List multibart(arma::vec y_,
     tree_streams[i] << Omega[desi].n_rows << endl;
     tree_streams[i] << nd << endl;
      */
-    
+
     /*
      //save stuff to tree file
      treef << xi << endl; //cutpoints
@@ -205,9 +205,9 @@ List multibart(arma::vec y_,
     treef << p << endl;  //dimension of x's
     treef << (int)(nd/thin) << endl;
     */
-    
+
     //Rcout << "a" << endl;
-    
+
     for(size_t j=0; j<ntree; ++j) trees[i][j].setm(zeros(Omega[desi].n_rows));
 
     prior_info[i].pbd = 1.0; //prob of birth/death move
@@ -220,7 +220,7 @@ List multibart(arma::vec y_,
     prior_info[i].mu0 = as<arma::vec>(spec["mu0"]);
 
     //Rcout << "b" << endl;
-    
+
     prior_info[i].Sigma0 = as<arma::mat>(spec["Sigma0"]);
     prior_info[i].Prec0 = prior_info[i].Sigma0.i();
     prior_info[i].logdetSigma0 = log(det(prior_info[i].Sigma0));
@@ -229,11 +229,11 @@ List multibart(arma::vec y_,
     prior_info[i].scale_df = spec["scale_df"];
 
     //Rcout << "c" << endl;
-    
+
     //Rcout << "d" << endl;
 
     //Rcout << desi << endl;
-    
+
     //data info
     dinfo dtemp;
     dtemp.n=n;
@@ -241,7 +241,7 @@ List multibart(arma::vec y_,
     dtemp.p = covariate_dim[desi];
     //Rcout << "d11" << endl;
     dtemp.x = &(x[desi])[0];
-    
+
     //Rcout << "ptr test " << &(x[desi])[0] << " " <<  &x[desi][0] << endl;
     //Rcout << "ptr test " << *(&x[desi][0]) << " " <<  *(&x[desi][3]) << endl;
     //Rcout << "d12" << endl;
@@ -249,14 +249,14 @@ List multibart(arma::vec y_,
     //Rcout << "d2" << endl;
     dtemp.basis_dim = Omega[desi].n_rows;
     dtemp.omega = &(Omega[desi])[0];
-    
+
     //Rcout<< "groups" << endl;
     dtemp.groups = &(groups[desi])[0];
     //Rcout<< "group" << endl;
     dtemp.group = group[desi];
-    
+
     //Rcout << "e" << endl;
-    
+
     // Initialize node pointers & allfits
     node_pointers[i].resize(ntree);
     allfits[i].resize(n);
@@ -266,7 +266,7 @@ List multibart(arma::vec y_,
       fit_basis(trees[i][j],x_info[desi],dtemp,ftemp,node_pointers[i][j],true,prior_info[i].vanilla);
       //fits
       for(size_t k=0; k<n; ++k) allfits[i][k] += ftemp[k];
-      
+
       //Rcout << "allfits test" << allfits[i][3] << " " << allfits[i][60] << endl;
     }
 
@@ -290,13 +290,15 @@ List multibart(arma::vec y_,
     //     std::fill(pi_mod.var_sizes.begin(),pi_mod.var_sizes.end(), 1.0/di_mod.p);
     //   }
     // }
-    
+
     di[i] = dtemp;
-    
-    tree_samples ts(ntree, di[i].p, nd, di[i].basis_dim, x_info[desi]);
-    final_tree_trace[i] = ts;
+
+    if (return_trees) {
+      tree_samples ts(ntree, di[i].p, nd, di[i].basis_dim, x_info[desi]);
+      final_tree_trace[i] = ts;
+    }
   }
-  
+
   Rcout << "Done." << endl;
 
   //--------------------------------------------------
@@ -339,18 +341,20 @@ List multibart(arma::vec y_,
     }
     if(randeff) allfit[i] += allfit_random[i];
   }
-  
+
   // output storage
   NumericVector sigma_post(nd);
-  
-  
+
+
   //if(R_trace) forest_trace_R[s][save_ctr][j] = trees[s][j].flatten();
   std::vector<std::vector<List> > forest_trace_R(num_forests);
-  for(size_t j=0; j<num_forests; ++j) {
-    forest_trace_R[j].resize(nd);
-    for(size_t i=0; i<nd; ++i) {
-      List init_list(trees[j].size());
-      forest_trace_R[j][i] = init_list;
+  if (return_trees && R_trace) {
+    for(size_t j=0; j<num_forests; ++j) {
+      forest_trace_R[j].resize(nd);
+      for(size_t i=0; i<nd; ++i) {
+        List init_list(trees[j].size());
+        forest_trace_R[j][i] = init_list;
+      }
     }
   }
 
@@ -359,13 +363,13 @@ List multibart(arma::vec y_,
     NumericMatrix postfits(nd,n);
     forest_fits[j] = postfits;
   }
-  
+
 //  NumericMatrix m_post(nd,n);
   NumericMatrix yhat_post(nd,n);
 //  NumericMatrix b_post(nd,n);
 
   NumericMatrix etas_post(nd,num_forests);
-  
+
 // TODO: return DART stuff
 //  NumericMatrix var_prob_con(nd,pi_con.var_probs.size());
 //  NumericMatrix var_prob_mod(nd,pi_mod.var_probs.size());
@@ -382,10 +386,10 @@ List multibart(arma::vec y_,
     tt.fill(0);
     post_coefs[j] = tt;
   }
-// 
+//
 //   arma::cube scoefs_mod(di_mod.basis_dim, di_mod.n, nd);
 //   arma::mat coefs_mod(di_mod.basis_dim, di_mod.n);
-// 
+//
 //   arma::cube scoefs_con(di_con.basis_dim, di_con.n, nd);
 //   arma::mat coefs_con(di_con.basis_dim, di_con.n);
 
@@ -437,7 +441,7 @@ List multibart(arma::vec y_,
     if(i%status_interval==0) {
       Rcout << "iteration: " << i << " sigma/SD(Y): "<< sigma << endl;
     }
-    
+
     for(size_t s=0; s<num_forests; ++s) {
       for(size_t j=0; j < trees[s].size(); ++j) {
         fit_basis(trees[s][j],x_info[s],di[s],ftemp,node_pointers[s][j],false,prior_info[s].vanilla);
@@ -458,7 +462,7 @@ List multibart(arma::vec y_,
             stop("NaN in resid");
           }
         }
-        
+
         //Rcout << " bd " << endl;
         double aa = bd_basis(trees[s][j],x_info[s],di[s],prior_info[s],gen,node_pointers[s][j]);
         //Rcout << " aa " << aa << endl;
@@ -472,18 +476,18 @@ List multibart(arma::vec y_,
           allfit[k] += prior_info[s].eta*ftemp[k];
           allfits[s][k] += prior_info[s].eta*ftemp[k];
         }
-        
+
         //Rcout << " done allfits" << endl;
       }
     }
-    
+
     //Rcout << "done updating trees " << endl;
-    
+
 /*
  * Todo: add DART back
- * 
+ *
  */
-// 
+//
 //     //DART
 //     if(dart & (i>(0.25*burn))) {
 //       //Rcout << "DART updates" << endl;
@@ -493,9 +497,9 @@ List multibart(arma::vec y_,
 //     }
 
     //update PX parameters
-    
+
     //Rcout << "etas" << endl;
-    
+
     double eta_old;
     if(true) {
       for(size_t s=0; s<num_forests; ++s) {
@@ -506,15 +510,15 @@ List multibart(arma::vec y_,
           eta_old = prior_info[s].eta;
           //update_scale(ftemp, &(allfits[s])[0], n, sigma, prior_info[s], gen); <- seems to work
           update_scale(ftemp, allfits[s], n, sigma, prior_info[s], gen);
-          
+
           //Rcout << "s = " << s << " gamma = " << prior_info[s].gamma << " eta = " << prior_info[s].eta << endl;
-          
+
           for(size_t k=0; k<n; ++k) {
             allfit[k] -= allfits[s][k];
             allfits[s][k] = allfits[s][k] * prior_info[s].eta / eta_old;
             allfit[k] += allfits[s][k];
           }
-          
+
           prior_info[s].sigma = sigma/fabs(prior_info[s].eta);
         }
       }
@@ -566,7 +570,7 @@ List multibart(arma::vec y_,
       //Rcout << random_var_ix*random_var;
 
       allfit_random = random_des*diagmat(random_var_ix*eta)*gamma;
-      
+
       //is rebuilding allfits still necessary?
       for(size_t k=0; k<n; ++k) {
         allfit[k] = allfit_random(k);
@@ -590,7 +594,7 @@ List multibart(arma::vec y_,
     if(!probit) sigma = sqrt((nu*lambda + rss)/gen.chi_square(nu+n));
     //pi_con.sigma = sigma/fabs(pi_con.eta);
     //pi_mod.sigma = sigma/fabs(pi_mod.eta);
-    
+
     for(size_t s=0; s<num_forests; ++s) {
      // Rcout << "sigma " << sigma << " eta " <<prior_info[s].eta << endl;
       prior_info[s].sigma = sigma/fabs(prior_info[s].eta);
@@ -626,29 +630,31 @@ List multibart(arma::vec y_,
 
       for(size_t s=0; s<num_forests; ++s) {
         etas_post(save_ctr,s) = prior_info[s].eta;
-        for(size_t j=0; j< trees[s].size(); ++j) { 
+        for(size_t j=0; j< trees[s].size(); ++j) {
           post_coefs[s].slice(save_ctr) += prior_info[s].eta*coef_basis(trees[s][j], x_info[s], di[s]);
           //if(text_trace) tree_streams[s] << trees[s][j];
-          final_tree_trace[s].t[save_ctr][j] = trees[s][j];
-          final_tree_trace[s].t[save_ctr][j].compress();
-          final_tree_trace[s].t[save_ctr][j].scale(prior_info[s].eta);
+          if (return_trees) {
+            final_tree_trace[s].t[save_ctr][j] = trees[s][j];
+            final_tree_trace[s].t[save_ctr][j].compress();
+            final_tree_trace[s].t[save_ctr][j].scale(prior_info[s].eta);
+          }
           //if(R_trace) forest_trace_R[s][save_ctr][j] = trees[s][j].flatten(prior_info[s].eta);
-        } 
+        }
       }
 
       save_ctr += 1;
     }
   }
-  
+
   int time2 = time(&tp);
   Rcout << "time for loop: " << time2 - time1 << endl;
 
   delete[] allfit;
   delete[] ftemp;
-  
+
   std::vector<Rcpp::RawVector> Rtree_serial_streams(num_forests);
-  
-  
+
+
 //   std::stringstream ss;
 //   {
 //     cereal::BinaryOutputArchive oarchive(ss); // Create an output archive
@@ -660,20 +666,27 @@ List multibart(arma::vec y_,
 //   ss.read(reinterpret_cast<char*>(&retval[0]), retval.size());
 //   return retval;
 // }
-  for(size_t s=0; s<num_forests; ++s) {
-    Rtree_streams[s] = final_tree_trace[s].save_string();//tree_streams[s].str();
-    {
-      cereal::BinaryOutputArchive oarchive(serial_streams[s]); // Create an output archive
-      oarchive(final_tree_trace[s]); // Write the data to the archive
+  List returned_tree_trace(num_forests);
+  List returned_tree_streams(num_forests);
+  List returned_tree_serials(num_forests);
+  if (return_trees) {
+    for(size_t s=0; s<num_forests; ++s) {
+      Rtree_streams[s] = final_tree_trace[s].save_string();
+      {
+        cereal::BinaryOutputArchive oarchive(serial_streams[s]);
+        oarchive(final_tree_trace[s]);
+      }
+      serial_streams[s].seekg(0, serial_streams[s].end);
+      RawVector retval(serial_streams[s].tellg());
+      serial_streams[s].seekg(0, serial_streams[s].beg);
+      serial_streams[s].read(reinterpret_cast<char*>(&retval[0]), retval.size());
+      Rtree_serial_streams[s] = retval;
+      returned_tree_trace[s] = Rcpp::wrap(final_tree_trace[s]);
+      returned_tree_streams[s] = Rtree_streams[s];
+      returned_tree_serials[s] = Rtree_serial_streams[s];
     }
-    //Rtree_serial_streams[s] = serial_streams[s].str();
-    serial_streams[s].seekg(0, serial_streams[s].end);
-    RawVector retval(serial_streams[s].tellg());
-    serial_streams[s].seekg(0, serial_streams[s].beg);
-    serial_streams[s].read(reinterpret_cast<char*>(&retval[0]), retval.size());
-    Rtree_serial_streams[s] = retval;
   }
-  // 
+  //
   // {
   //   cereal::BinaryOutputArchive oarchive(treef_serial); // Create an output archive
   //   oarchive(final_tree_trace[0]); // Write the data to the archive
@@ -687,11 +700,11 @@ List multibart(arma::vec y_,
                       _["coefs"] = post_coefs,
                       _["etas"] = etas_post,
                       _["sigma"] = sigma_post, //_["msd"] = msd_post, _["bsd"] = bsd_post,
-                      _["gamma"] = gamma_post, 
+                      _["gamma"] = gamma_post,
                       _["random_sd_post"] = random_sd_post,
-                      _["tree_streams"] = Rtree_streams,
-                      _["tree_serials"] = Rtree_serial_streams,
-                      _["tree_trace"] = final_tree_trace,
+                      _["tree_streams"] = returned_tree_streams,
+                      _["tree_serials"] = returned_tree_serials,
+                      _["tree_trace"] = returned_tree_trace,
                       _["y_last"] = y
   ));
 }

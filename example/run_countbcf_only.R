@@ -6,7 +6,7 @@
 ##  using the saved tree_samples (six forests: mu_f, tau_f, mu_f0, tau_f0,
 ##  mu_f1, tau_f1). See get_forest_fit().
 ##
-##  Outputs (under tests/results/):
+##  Outputs (under example/results/):
 ##    countbcf_ate_posterior.csv   long format: dgp, iter, ate
 ##    countbcf_unit_estimates.csv  long format: dgp, unit, z, true_cate,
 ##                                              cate_post_mean, yhat_post_mean
@@ -14,16 +14,16 @@
 ##                                          ate_q975, true_ate, elapsed_sec
 ##
 ##  Usage (from package root):
-##    Rscript tests/run_countbcf_only.R
+##    Rscript example/run_countbcf_only.R
 ################################################################################
 
 suppressMessages({
-  library(countbart)
+  library(countbcf)
 })
 
 .this_dir <- tryCatch(
   dirname(sys.frame(1)$ofile),
-  error = function(e) "tests"
+  error = function(e) "example"
 )
 source(file.path(.this_dir, "dgps.R"))
 

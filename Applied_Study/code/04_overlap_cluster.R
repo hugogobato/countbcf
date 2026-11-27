@@ -149,7 +149,7 @@ res <- mclapply(seq_len(nrow(ps_grid)), function(k) {
   out <- score_fit(r, g$spec) %>% mutate(n_groups = if (is.na(g$group)) NA_integer_
                                          else length(unique(s$group_id)), .after = spec)
   rm(r); gc(verbose = FALSE); out
-}, mc.cores = n_workers(5), mc.preschedule = FALSE)
+}, mc.cores = n_workers(nrow(ps_grid)), mc.preschedule = FALSE)
 ps_sens <- bind_rows(res)
 write_csv(ps_sens, file.path(TAB, "T26_propensity_cluster_sensitivity.csv"))
 print(as.data.frame(ps_sens %>% dplyr::select(spec, n_cells, n_groups, att_err, att_err_lo,

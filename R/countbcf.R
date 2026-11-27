@@ -28,17 +28,20 @@
 #' \eqn{\mathrm{NegBin}(\lambda_i, \kappa)}) otherwise. The total is therefore
 #' 2 forests for non-ZI models and 6 for ZI models.
 #'
-#' The leaf prior is the GIG mixture from Murray (2021), with
-#' concentration \code{a0} (count component) and \code{z_conc}
-#' (zero-inflation components). The \eqn{\mu} and \eqn{\tau} forests within a
-#' component share this leaf concentration; the stronger shrinkage of the
-#' \eqn{\tau} (treatment-effect) forests is delivered by the tree-count ratio
-#' and the stub-biased tree-shape prior rather than by a separate
-#' concentration. With the leaf scale calibrated for \code{ntree_control}
-#' trees but applied to the smaller \code{ntree_moderate}-tree \eqn{\tau}
-#' forest, the implied prior on the treatment-effect function has standard
-#' deviation \code{a0 * sqrt(ntree_moderate / ntree_control)}, so heterogeneous
-#' treatment effects are more strongly shrunk than the prognostic component.
+#' The leaf prior is the GIG mixture from Murray (2021). The count prognostic
+#' forest is calibrated to pointwise log-function variance \code{a0^2}; by
+#' default the count moderating forest is separately calibrated to variance
+#' \code{a0^2}, using \code{a0_moderate = a0}. Thus each count prognostic leaf
+#' has log variance \code{a0^2 / ntree_control}, while each count moderating
+#' leaf has variance \code{a0^2 / ntree_moderate}. The leaf multiplier is an
+#' equal-weight Gamma/inverse-Gamma mixture: its concentration \eqn{c} solves
+#' \eqn{\mathrm{trigamma}(c)} equal to the target log variance, and its rate
+#' or scale is \eqn{d=\exp(\mathrm{digamma}(c))}, centering the prior log leaf
+#' at zero. The same \eqn{(c,d)} pair enters both the tree topology likelihood
+#' and leaf sampling. Zero-inflation forests retain their shared
+#' \code{z_conc} calibration, with per-leaf variance
+#' \code{z_conc^2 / nztree_control}; their moderator function variance remains
+#' \code{z_conc^2 * nztree_moderate / nztree_control}.
 #'
 #' Data are internally sorted by \code{y} so that zeros come first; the
 #' permutation is returned as \code{order_vec} and is applied to every
@@ -87,9 +90,18 @@
 #' @param ntree_moderate Number of trees in tau^{(0)} (count component).
 #' @param nztree_control Number of trees in mu^{(0)} for zero-inflation odds (used in ZI models).
 #' @param nztree_moderate Number of trees in tau^{(0)} for zero-inflation odds (used in ZI models).
-#' @param a0 Concentration parameter for count-component leaf prior (shared by
-#'   the mu and tau forests). NA gives a default estimate.
-#' @param z_conc Concentration parameter for zero-inflation odds leaf prior
+#' @param a0 Pointwise log-function prior scale for the count prognostic forest. NA
+#'   uses the empirical estimate one half times the difference between
+#'   \code{log(max(q95(y), 1))} and the mean log offset; the offset term is
+#'   zero when \code{offset = NULL}, and non-finite or non-positive estimates
+#'   fall back to 1.
+#' @param a0_moderate Count moderating-forest prior scale. Defaults to
+#'   \code{a0}, giving pointwise log-function prior variance
+#'   \code{a0^2} for the count treatment-effect forest. Supply \code{NA} to
+#'   retain the historical shared count leaf concentration, or a finite
+#'   positive scalar to set another count moderator scale. This argument is
+#'   appended to preserve positional compatibility.
+#' @param z_conc Prior scale for the zero-inflation odds leaf prior
 #'   (shared by the mu and tau forests).
 #' @param base_control Base for tree prior on mu^{(0)} trees.
 #' @param power_control Power for tree prior on mu^{(0)} trees.
@@ -212,7 +224,7 @@ countbcf <- function(
   z_conc = 3.5 / sqrt(2),
   base_control = 0.95,
   power_control = 2,
-  base_moderate = 0.25,
+  base_moderate = 0.95,
   power_moderate = 3,
   kappa_a = 5,
   kappa_b = 3,
@@ -227,7 +239,8 @@ countbcf <- function(
   debug = FALSE,
   x_control_predict = NULL,
   x_moderate_predict = x_control_predict,
-  pihat_predict = NULL
+  pihat_predict = NULL,
+  a0_moderate = NULL
 ) {
 
   if (!(count_model %in% c("poisson", "nb", "zipoisson", "zinb"))) {
@@ -378,17 +391,27 @@ countbcf <- function(
     a0 <- 0.5 * (log(max(y_star, 1)) - mean(mu0_sort))
     if (!is.finite(a0) || a0 <= 0) a0 <- 1
   }
-  # The mu and tau forests within a component share this leaf concentration.
-  # Stronger shrinkage of the tau forests is delivered by their smaller tree
-  # count and stub-biased tree-shape prior, not by a separate concentration:
-  # with the leaf scale calibrated for ntree_control trees but applied to the
-  # ntree_moderate-tree tau forest, the implied tau-function prior SD is
-  # a0 * sqrt(ntree_moderate / ntree_control).
+  if (is.null(a0_moderate)) a0_moderate <- a0
+  if (length(a0_moderate) != 1L ||
+      (!is.na(a0_moderate) && (!is.finite(a0_moderate) || a0_moderate <= 0)))
+    stop("a0_moderate must be NULL, NA, or a finite positive scalar")
+
+  # Calibrate count-moderator leaves separately by default. An explicit NA
+  # leaves the old shared count concentration in place.
   log_leaf_var_mu <- a0^2 / ntree_control
   c_start_mu <- ntree_control / a0^2 + 0.5
   leaf_c_mu <- optim(c_start_mu, fn = function(x) (trigamma(x) - log_leaf_var_mu)^2,
                      method = "Brent", lower = 0, upper = 1e9)$par
   leaf_d_mu <- exp(digamma(leaf_c_mu))
+
+  if (!is.na(a0_moderate)) {
+    log_leaf_var_tau <- a0_moderate^2 / ntree_moderate
+    c_start_tau <- ntree_moderate / a0_moderate^2 + 0.5
+    leaf_c_tau <- optim(c_start_tau,
+      fn = function(x) (trigamma(x) - log_leaf_var_tau)^2,
+      method = "Brent", lower = 0, upper = 1e9)$par
+    leaf_d_tau <- exp(digamma(leaf_c_tau))
+  }
 
   if (is_zi) {
     z_leaf_var_mu <- z_conc^2 / nztree_control
@@ -442,6 +465,10 @@ countbcf <- function(
     make_spec(1, ntree_control,  base_control,  power_control,  TRUE,  0),  # mu_f
     make_spec(2, ntree_moderate, base_moderate, power_moderate, FALSE, 0)   # tau_f
   )
+  if (!is.na(a0_moderate)) {
+    specs[[2]]$leaf_c <- leaf_c_tau
+    specs[[2]]$leaf_d <- leaf_d_tau
+  }
   if (is_zi) {
     specs <- c(specs, list(
       make_spec(3, nztree_control,  base_control,  power_control,  TRUE,  1),  # mu_f0
@@ -451,20 +478,17 @@ countbcf <- function(
     ))
   }
 
-  ### The C++ sampler picks the leaf-prior (c, d) purely from function_group:
-  ### (leaf_c, leaf_d) for group 0 (count) and (z_c, z_d) for groups 1/2 (ZI).
-  ### The mu and tau forests within a group therefore share the same (c, d);
-  ### the mu/tau scale separation is delivered by the tree-count difference
-  ### and the stub-biased tree-shape prior, not by a per-forest concentration.
+  ### The C++ sampler starts with group-level leaf priors, then applies an
+  ### optional per-spec (c, d) override. By default only the count tau forest
+  ### receives a separate override; all zero-inflation forests retain z_c/z_d.
 
   ### ghost lambda/nu (unused for count models)
   lambda <- 1
   nu <- 3
 
-  ### The C++ countbcf selects (c, d) from these function args using
-  ### function_group; mu and tau within a group share the same (c, d), and the
-  ### leaf-scale separation between mu and tau is handled by the ntree
-  ### difference and the tree-shape prior.
+  ### leaf_c/leaf_d are the count-group defaults. The count tau override,
+  ### when present, lives on bart_specs[[2]] and is applied to both its
+  ### integrated topology likelihood and its leaf draws in C++.
   const_args <- list(
     y_     = y_sort,
     offset_ = mu0_sort,
